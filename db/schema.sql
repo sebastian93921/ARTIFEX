@@ -1437,3 +1437,173 @@ CREATE INDEX IF NOT EXISTS idx_notification_deliveries_batch
     ON notification_deliveries(batch_id) WHERE batch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_channel
     ON notification_deliveries(channel_id, id DESC);
+-- =====================================================================
+-- Foothold registry (Foothold Registry / 上线列表, see docs/foothold-registry.md).
+--
+-- One row = one asset the agent took control of and deliberately kept for
+-- later reuse, modelled on the session/beacon list of a C2 (Sliver session,
+-- Mythic callback, Cobalt Strike beacon): host identity, access path,
+-- privilege, granted capabilities, reachable networks, identity traits usable
+-- for re-attribution, persistence artefact plus an idempotent purge script,
+-- and a heartbeat schedule.
+--
+-- This is the offensive counterpart of `relays` (callback forwarding): an SSH
+-- foothold also files a relay row so existing jump-host tooling keeps working.
+-- Guardrails baked into the table:
+--   * purge_script is written at registration time, so no row can exist
+--     without a recorded way to remove it;
+--   * ttl_at bounds every persistence artefact by time;
+--   * status='purged' rows are kept as audit trail, never deleted silently.
+-- auth_ref is a REFERENCE (key path under the task work dir), never key material.
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS footholds (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    exploration_id  BIGINT NOT NULL DEFAULT 0,
+    company_id      BIGINT REFERENCES companies(id) ON DELETE SET NULL,
+    company_name    TEXT   NOT NULL DEFAULT '',   -- snapshot: survives company rename/delete
+    asset_id        BIGINT REFERENCES assets(id) ON DELETE SET NULL,
+    label           TEXT   NOT NULL,             -- short operator-facing name, e.g. blue-web-01
+    host            TEXT   NOT NULL DEFAULT '',
+    ip              TEXT   NOT NULL DEFAULT '',
+    port            INTEGER NOT NULL DEFAULT 0 CHECK (port BETWEEN 0 AND 65535),
+    hostname        TEXT   NOT NULL DEFAULT '',
+    os              TEXT   NOT NULL DEFAULT '',
+    arch            TEXT   NOT NULL DEFAULT '',
+    access_kind     TEXT   NOT NULL DEFAULT 'ssh'
+                      CHECK (access_kind IN ('ssh','winrm','smb','web_shell','beacon','http')),
+    access_user     TEXT   NOT NULL DEFAULT '',
+    auth_ref        TEXT   NOT NULL DEFAULT '',  -- key path reference only
+    privilege       TEXT   NOT NULL DEFAULT 'unknown'
+                      CHECK (privilege IN ('unknown','user','service','admin','root','domain_admin')),
+    persist_kind    TEXT   NOT NULL DEFAULT 'none'
+                      CHECK (persist_kind IN ('none','ssh_key','cron','systemd','webshell','beacon','stego')),
+    persist_path    TEXT   NOT NULL DEFAULT '',
+    purge_script    TEXT   NOT NULL DEFAULT '',  -- idempotent; empty only when persist_kind='none'
+    marker_token    TEXT   NOT NULL DEFAULT '',  -- package marker token embedded in the artefact
+    ttl_at          TIMESTAMPTZ,
+    reachable_cidrs TEXT[] NOT NULL DEFAULT '{}',
+    capabilities    TEXT[] NOT NULL DEFAULT '{}',
+    identity        JSONB  NOT NULL DEFAULT '{}'::jsonb, -- ua, hostname, tls_family, cert_ref, session_ref
+    beacon_kind     TEXT   NOT NULL DEFAULT 'probe' CHECK (beacon_kind IN ('probe','beacon')),
+    beat_protocol   TEXT   NOT NULL DEFAULT 'ssh',
+    beat_seconds    INTEGER NOT NULL DEFAULT 300 CHECK (beat_seconds BETWEEN 30 AND 86400),
+    last_seen       TIMESTAMPTZ,
+    next_seen       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    fail_streak     INTEGER NOT NULL DEFAULT 0,
+    status          TEXT   NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending','active','dormant','lost','revoked','purged')),
+    note            TEXT   NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Battle-damage appraisal (added after the registry shipped; ALTER keeps existing
+-- databases in step — schema.sql is Exec'd on every startup).
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS isolation TEXT NOT NULL DEFAULT 'host';
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS isolation_flags TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS credential_scope TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS ttps JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS tier TEXT NOT NULL DEFAULT '';
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS tier_override TEXT NOT NULL DEFAULT '';
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS red_score INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS blue_score INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS stage TEXT NOT NULL DEFAULT '';
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS appraisal JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS appraise_source TEXT NOT NULL DEFAULT '';
+ALTER TABLE footholds ADD COLUMN IF NOT EXISTS appraised_at TIMESTAMPTZ;
+DO $$ BEGIN
+    ALTER TABLE footholds ADD CONSTRAINT footholds_isolation_chk
+        CHECK (isolation IN ('host','vm','container','pod','appliance','network_device'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- persist_kind gained 'stego' (payload hidden in a carrier file): widen the
+-- original inline CHECK on databases created before it existed.
+ALTER TABLE footholds DROP CONSTRAINT IF EXISTS footholds_persist_kind_check;
+DO $$ BEGIN
+    ALTER TABLE footholds ADD CONSTRAINT footholds_persist_kind_check
+        CHECK (persist_kind IN ('none','ssh_key','cron','systemd','webshell','beacon','stego'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+    ALTER TABLE footholds ADD CONSTRAINT footholds_cred_scope_chk
+        CHECK (credential_scope IN ('unknown','none','local','domain','cloud'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+    ALTER TABLE footholds ADD CONSTRAINT footholds_tier_chk
+        CHECK (tier IN ('','T0','T1','T2','T3','T4'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+    ALTER TABLE footholds ADD CONSTRAINT footholds_tier_override_chk
+        CHECK (tier_override IN ('','T0','T1','T2','T3','T4'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+    ALTER TABLE footholds ADD CONSTRAINT footholds_scores_chk
+        CHECK (red_score BETWEEN 0 AND 100 AND blue_score BETWEEN 0 AND 100);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE INDEX IF NOT EXISTS idx_footholds_tier      ON footholds(tier);
+CREATE INDEX IF NOT EXISTS idx_footholds_ttps      ON footholds USING GIN (ttps jsonb_path_ops);
+CREATE INDEX IF NOT EXISTS idx_footholds_red       ON footholds(red_score DESC);
+CREATE INDEX IF NOT EXISTS idx_footholds_status_seen ON footholds(status, last_seen DESC);
+CREATE INDEX IF NOT EXISTS idx_footholds_task        ON footholds(task_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_footholds_company     ON footholds(company_id, status);
+CREATE INDEX IF NOT EXISTS idx_footholds_due         ON footholds(next_seen)
+    WHERE status IN ('pending','active','dormant');
+CREATE INDEX IF NOT EXISTS idx_footholds_ttl         ON footholds(ttl_at)
+    WHERE ttl_at IS NOT NULL AND status IN ('pending','active','dormant');
+DROP TRIGGER IF EXISTS trg_footholds_upd ON footholds;
+CREATE TRIGGER trg_footholds_upd BEFORE UPDATE ON footholds
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- One heartbeat observation. Rolling window: only the newest beats_per_foothold
+-- rows per foothold are kept (pruned by the sweeper), which is enough for the
+-- 24h sparkline without unbounded growth.
+CREATE TABLE IF NOT EXISTS foothold_beats (
+    id          BIGSERIAL PRIMARY KEY,
+    foothold_id BIGINT NOT NULL REFERENCES footholds(id) ON DELETE CASCADE,
+    at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ok          BOOLEAN NOT NULL,
+    latency_ms  INTEGER NOT NULL DEFAULT 0,
+    detail      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_foothold_beats_fh ON foothold_beats(foothold_id, at DESC);
+
+-- Purge execution ledger: one row per (foothold, attempt). Doubles as the
+-- "cleanup report" the operator reads after an exercise and as the idempotent
+-- retry record (a successful purge never leaves status='active').
+CREATE TABLE IF NOT EXISTS foothold_purges (
+    id          BIGSERIAL PRIMARY KEY,
+    foothold_id BIGINT NOT NULL REFERENCES footholds(id) ON DELETE CASCADE,
+    task_id     BIGINT NOT NULL DEFAULT 0,
+    scope       TEXT   NOT NULL DEFAULT 'single' CHECK (scope IN ('single','task','company','all')),
+    ok          BOOLEAN NOT NULL DEFAULT false,
+    skipped     BOOLEAN NOT NULL DEFAULT false,
+    residual    TEXT   NOT NULL DEFAULT '',
+    output      TEXT   NOT NULL DEFAULT '',
+    operator    TEXT   NOT NULL DEFAULT '',
+    at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_foothold_purges_fh   ON foothold_purges(foothold_id, at DESC);
+CREATE INDEX IF NOT EXISTS idx_foothold_purges_task ON foothold_purges(task_id, at DESC);
+
+-- Appraisal history: one immutable row per assessment so the operator can see
+-- how a foothold's tier evolved (rules re-grade, LLM narrative, manual override).
+-- The live values stay denormalised on footholds for cheap listing/filtering.
+CREATE TABLE IF NOT EXISTS foothold_appraisals (
+    id          BIGSERIAL PRIMARY KEY,
+    foothold_id BIGINT NOT NULL REFERENCES footholds(id) ON DELETE CASCADE,
+    source      TEXT   NOT NULL DEFAULT 'rules' CHECK (source IN ('rules','llm','manual')),
+    tier        TEXT   NOT NULL DEFAULT '',
+    red_score   INTEGER NOT NULL DEFAULT 0,
+    blue_score  INTEGER NOT NULL DEFAULT 0,
+    stage       TEXT   NOT NULL DEFAULT '',
+    ttps        JSONB  NOT NULL DEFAULT '[]'::jsonb,
+    evidence    JSONB  NOT NULL DEFAULT '{}'::jsonb,  -- redacted bundle the grade was derived from
+    narrative   JSONB  NOT NULL DEFAULT '{}'::jsonb,  -- {verdict, worth[], opsec{}, next_moves[]}
+    model       TEXT   NOT NULL DEFAULT '',
+    dropped_ttps TEXT[] NOT NULL DEFAULT '{}',        -- ids the model proposed that the catalog rejected
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_foothold_appraisals_fh ON foothold_appraisals(foothold_id, id DESC);
+
+-- Per-task override of the global full-auto-red-team switch: '' = inherit the
+-- global setting, 'on' = force on for this task, 'off' = force off even when
+-- the global switch is on.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS auto_redteam TEXT NOT NULL DEFAULT '';

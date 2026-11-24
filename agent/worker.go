@@ -2,24 +2,24 @@ package agent
 
 import (
 	"context"
-	"log"
 	"encoding/json"
 	"fmt"
 	"github.com/sebastian93921/artifex/locale"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastian93921/artifex/intercept"
 )
 
 // Worker is an LLM work agent (docs §4.4): it claims ONE intent, completes it
@@ -431,6 +431,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	sysBody += locale.Text(locale.FromContext(ctx), "\n\nExecute the intent above only. Produce facts, assets, and findings, then stop.")
 	system, boundary := deferredSystem(sysBody, def)
+	// Foothold registry: heartbeat freshness changes each run, so keep this out
+	// of the static prefix even though ARTIFEX lacks the split helper.
+	if fb := FootholdBlock(taskID, locale.FromContext(ctx)); fb != "" {
+		system = append(system, fb)
+	}
 	// Context carries the task deadline, clamping this run's budget and selecting settlement text.
 	tc := taskClockFrom(ctx)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
