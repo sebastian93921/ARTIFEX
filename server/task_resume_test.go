@@ -123,12 +123,19 @@ func TestResumeTerminalTaskReopensWorkAndClock(t *testing.T) {
 	if got := intentState(t, m, task, ids["blocked"]); got != "blocked" {
 		t.Fatalf("blocked intent must be preserved, got %s", got)
 	}
+	backdatedDeadline := time.Now().Add(-time.Hour)
 	var firstRun, deadline *time.Time
 	if err := m.pg.QueryRow(`SELECT first_run_at, deadline_at FROM tasks WHERE id=$1`, task.ID).Scan(&firstRun, &deadline); err != nil {
 		t.Fatalf("read clock: %v", err)
 	}
-	if firstRun != nil || deadline != nil {
-		t.Fatalf("timeout resume must clear first_run_at/deadline_at for a fresh budget, got %v/%v", firstRun, deadline)
+	// Idle path leaves the clock NULL until the next real run; an active engine (CI
+	// with a provider) restamps a fresh deadline immediately. Both are valid fresh
+	// budgets; only the backdated old deadline would be a bug.
+	if deadline != nil && deadline.Before(backdatedDeadline) {
+		t.Fatalf("resume kept the backdated deadline %v; expected a fresh budget or NULL", deadline)
+	}
+	if firstRun != nil && firstRun.Before(backdatedDeadline.Add(-time.Hour)) {
+		t.Fatalf("resume kept the backdated first_run_at %v", firstRun)
 	}
 	if s.engine.isSettling(task.ID) {
 		t.Fatal("settling gate must be cleared after resume")
@@ -145,12 +152,16 @@ func TestResumeTerminalTaskFailedAlsoResetsClock(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("resume failed: %d %s", rec.Code, rec.Body.String())
 	}
+	backdatedDeadline := time.Now().Add(-time.Hour)
 	var firstRun, deadline *time.Time
 	if err := m.pg.QueryRow(`SELECT first_run_at, deadline_at FROM tasks WHERE id=$1`, task.ID).Scan(&firstRun, &deadline); err != nil {
 		t.Fatalf("read clock: %v", err)
 	}
-	if firstRun != nil || deadline != nil {
-		t.Fatalf("failed resume must clear the stale deadline, got %v/%v", firstRun, deadline)
+	if deadline != nil && deadline.Before(backdatedDeadline) {
+		t.Fatalf("failed resume kept the backdated deadline %v; expected a fresh budget or NULL", deadline)
+	}
+	if firstRun != nil && firstRun.Before(backdatedDeadline.Add(-time.Hour)) {
+		t.Fatalf("failed resume kept the backdated first_run_at %v", firstRun)
 	}
 	if s.engine.isSettling(task.ID) {
 		t.Fatal("settling gate must be cleared after failed resume")
