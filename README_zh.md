@@ -12,10 +12,6 @@ LLM 多 agent 自主滲透測試系統（Go 後端 + Next.js 前端）
 
 > **關於本項目。** ARTIFEX —— 一套由 [Autumn-27](https://github.com/Autumn-27/ARTEX) 開發的 LLM 多 agent 自主滲透測試系統（百度「Agent+」攻防挑戰賽冠軍項目）。本樹是 ARTEX 的 fork，已更名為 **ARTIFEX** 並保留署名；此後已與上游大幅分岔。
 
-[驗證狀態與已知侷限](docs/VERIFICATION.md)。
-
-> 代碼與架構源自 ARTEX。本樹在界面、文檔與分發目標中把產品更名為 ARTIFEX。條款（AGPL-3.0）見[許可與免責聲明](#許可與免責聲明)。
->
 > **授權説明。** 這是一款安全測試工具。只可將其用於你擁有或明確獲得測試授權的系統。上游的使用限制仍然適用——請在下文閲讀。
 
 ---

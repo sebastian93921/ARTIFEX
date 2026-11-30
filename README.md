@@ -15,12 +15,6 @@ An LLM multi-agent autonomous penetration-testing system (Go backend + Next.js f
 > project). This tree is a fork of ARTEX rebranded as **ARTIFEX** with attribution retained; it has
 > since diverged substantially from upstream.
 
-[Verification status and known limitations](docs/VERIFICATION.md).
-
-> The code and architecture originate in ARTEX. This tree rebrands the product as ARTIFEX
-> across the interface, documentation, and distribution targets. See [License and disclaimer](#license-and-disclaimer)
-> for the terms (AGPL-3.0).
->
 > **Authorization.** This is a security-testing tool. Use it only against systems you own or are
 > explicitly authorized to test. The upstream usage restrictions still apply — read them below.
 
