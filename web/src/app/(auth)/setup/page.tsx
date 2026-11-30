@@ -77,7 +77,7 @@ export default function SetupPage() {
           <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src="/artifex.svg"
+            src="/artifex.svg?v=2"
             alt="ARTIFEX"
             width={160}
             height={160}
