@@ -117,7 +117,7 @@ export default function LoginPage() {
           <div className="absolute size-60 rounded-full border border-primary-foreground/15" />
           <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/artifex.svg?v=3" alt="ARTIFEX" width={160} height={160} className="relative" />
+          <img src="/artifex.svg" alt="ARTIFEX" width={160} height={160} className="relative" />
         </div>
       </div>
 

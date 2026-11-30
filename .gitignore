@@ -64,3 +64,5 @@ Thumbs.db
 /artifex.failed
 /artifex.upgrade.json
 docker-compose.override.yml
+Dockerfile.proxy
+*.pem
