@@ -1,8 +1,7 @@
 <div align="center">
 
 <h1 align="center">
-  <img src="web/public/artifex.svg" alt="ARTIFEX 標誌" width="56" height="56" align="middle" />
-  &nbsp;ARTIFEX
+  <img src="web/public/artifex.svg" alt="ARTIFEX 標誌" width="44" height="44" align="absmiddle">ARTIFEX
 </h1>
 
 LLM 多 agent 自主滲透測試系統（Go 後端 + Next.js 前端）

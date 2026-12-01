@@ -1,8 +1,7 @@
 <div align="center">
 
 <h1 align="center">
-  <img src="web/public/artifex.svg" alt="ARTIFEX logo" width="56" height="56" align="middle" />
-  &nbsp;ARTIFEX
+  <img src="web/public/artifex.svg" alt="ARTIFEX logo" width="44" height="44" align="absmiddle">ARTIFEX
 </h1>
 
 An LLM multi-agent autonomous penetration-testing system (Go backend + Next.js frontend)
