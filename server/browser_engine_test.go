@@ -16,11 +16,11 @@ func TestBrowserEngineNormalize(t *testing.T) {
 		want  string
 		fails bool
 	}{
-		{in: "", want: browserEngineCloak},
+		{in: "", want: browserEnginePatchright},
 		{in: "chromium", want: browserEngineChromium},
 		{in: " CHROMIUM ", want: browserEngineChromium},
-		{in: "patchright", want: browserEngineCloak},
-		{in: "Patchright", want: browserEngineCloak},
+		{in: "patchright", want: browserEnginePatchright},
+		{in: "Patchright", want: browserEnginePatchright},
 		{in: "firefox", fails: true},
 		{in: "cloak", fails: true},
 	}
@@ -64,17 +64,17 @@ func TestBrowserMCPLaunchArgsChromium(t *testing.T) {
 func TestBrowserMCPLaunchArgsStealth(t *testing.T) {
 	base := []string{"@playwright/mcp", "--headless"}
 	want := []string{"@playwright/mcp", "--headless", "--cdp-endpoint", browserCDPEndpoint, "--ignore-https-errors"}
-	got := browserMCPLaunchArgs(base, browserEngineCloak, "")
+	got := browserMCPLaunchArgs(base, browserEnginePatchright, "")
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("patchright args = %v, want %v", got, want)
 	}
 	// A stale chromium proxy flag is dropped: the sidecar owns egress.
-	got = browserMCPLaunchArgs([]string{"@playwright/mcp", "--headless", "--proxy-server", "http://127.0.0.1:8788"}, browserEngineCloak, "http://127.0.0.1:8788")
+	got = browserMCPLaunchArgs([]string{"@playwright/mcp", "--headless", "--proxy-server", "http://127.0.0.1:8788"}, browserEnginePatchright, "http://127.0.0.1:8788")
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("patchright after chromium = %v, want %v", got, want)
 	}
 	// Re-applying the derived args is idempotent.
-	if again := browserMCPLaunchArgs(got, browserEngineCloak, ""); !reflect.DeepEqual(again, want) {
+	if again := browserMCPLaunchArgs(got, browserEnginePatchright, ""); !reflect.DeepEqual(again, want) {
 		t.Fatalf("patchright reapply = %v, want %v", again, want)
 	}
 	for _, a := range got {

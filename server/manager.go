@@ -729,7 +729,7 @@ func (m *Manager) syncBrowserMCPProxy() {
 
 	engine := m.BrowserEngine()
 	proxy, cert := "", ""
-	if engine != browserEngineCloak {
+	if engine != browserEnginePatchright {
 		proxy = m.ProxyAddr()  // "" when capture off
 		cert = m.ProxyCACert() // "" when capture off
 	}
@@ -746,7 +746,7 @@ func (m *Manager) syncBrowserMCPProxy() {
 		log.Printf(locale.Text(locale.ServerDefault(), "[mcp] Browser proxy sync failed: %v"), err)
 		return
 	}
-	if engine == browserEngineCloak {
+	if engine == browserEnginePatchright {
 		log.Printf(locale.Text(locale.ServerDefault(), "[mcp] Browser MCP uses the Patchright engine at %s"), browserCDPEndpoint)
 	} else if proxy != "" {
 		log.Printf(locale.Text(locale.ServerDefault(), "[mcp] Browser MCP uses capture proxy %s (CA %s)"), proxy, cert)

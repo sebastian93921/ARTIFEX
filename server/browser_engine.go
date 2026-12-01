@@ -18,9 +18,9 @@ import (
 // Browser-engine values for the browser MCP (settings.browser_engine).
 const (
 	browserEngineChromium = "chromium"
-	// browserEngineCloak is the stealth engine's setting value; the name is
+	// browserEnginePatchright is the stealth engine's setting value; the name is
 	// historical.
-	browserEngineCloak = "patchright"
+	browserEnginePatchright = "patchright"
 	// browserCDPEndpoint is where the stealth sidecar exposes CDP.
 	browserCDPEndpoint = "http://127.0.0.1:9222"
 	browserEnginePort  = 9222
@@ -42,13 +42,13 @@ var browserEngineEnsure = func() error { return nil }
 func normalizeBrowserEngine(v string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "":
-		return browserEngineCloak, nil
+		return browserEnginePatchright, nil
 	case browserEngineChromium:
 		return browserEngineChromium, nil
-	case browserEngineCloak:
-		return browserEngineCloak, nil
+	case browserEnginePatchright:
+		return browserEnginePatchright, nil
 	}
-	return "", locale.Errorf("browser engine must be %q or %q", browserEngineChromium, browserEngineCloak)
+	return "", locale.Errorf("browser engine must be %q or %q", browserEngineChromium, browserEnginePatchright)
 }
 
 // browserMCPLaunchArgs derives the browser MCP launch arguments for engine.
@@ -58,7 +58,7 @@ func normalizeBrowserEngine(v string) (string, error) {
 // chromium launches its own browser and routes it through proxy when set.
 func browserMCPLaunchArgs(base []string, engine, proxy string) []string {
 	args := stripProxyArgs(stripBrowserEngineArgs(base))
-	if engine == browserEngineCloak {
+	if engine == browserEnginePatchright {
 		return append(args, "--cdp-endpoint", browserCDPEndpoint, "--ignore-https-errors")
 	}
 	if proxy != "" {
@@ -136,7 +136,7 @@ func (m *Manager) SetBrowserEngine(engine string) error {
 		return err
 	}
 	m.syncBrowserMCPProxy()
-	if normalized != browserEngineCloak {
+	if normalized != browserEnginePatchright {
 		m.stopBrowserEngine()
 		log.Print(locale.Text(locale.ServerDefault(), "[browser-engine] Disabled; the browser MCP launches its own Chromium"))
 		return nil
@@ -152,7 +152,7 @@ func (m *Manager) SetBrowserEngine(engine string) error {
 // EnsureBrowserEngine starts the sidecar when patchright is selected and its CDP
 // endpoint is not answering. No-op for the chromium engine.
 func (m *Manager) EnsureBrowserEngine() error {
-	if m.BrowserEngine() != browserEngineCloak {
+	if m.BrowserEngine() != browserEnginePatchright {
 		return nil
 	}
 	// Serialize callers (parallel MCP connects, the watcher, settings save) so
@@ -387,7 +387,7 @@ func (m *Manager) watchBrowserEngine() {
 		case <-m.engine.stop:
 			return
 		case <-ticker.C:
-			if m.BrowserEngine() != browserEngineCloak || browserEngineHealthy() {
+			if m.BrowserEngine() != browserEnginePatchright || browserEngineHealthy() {
 				continue
 			}
 			if err := m.EnsureBrowserEngine(); err != nil {
