@@ -23,22 +23,9 @@ var pngBytes = []byte{
 	0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 }
 
-// fakeCDP serves /json/list plus one page debugger socket that answers
-// Page.captureScreenshot with pngBytes.
-func fakeCDP(t *testing.T) *httptest.Server {
-	t.Helper()
-	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/devtools/page/7"
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{"id": "0", "type": "page", "url": "about:blank", "webSocketDebuggerUrl": wsURL + "-blank"},
-			{"id": "7", "type": "page", "url": "https://example.test/login", "webSocketDebuggerUrl": wsURL},
-			{"id": "8", "type": "service_worker", "url": "", "webSocketDebuggerUrl": wsURL + "-worker"},
-		})
-	})
-	mux.HandleFunc("/devtools/page/7", func(w http.ResponseWriter, r *http.Request) {
+// pageSocket answers one Page.captureScreenshot request with pngBytes.
+func pageSocket(upgrader websocket.Upgrader) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -54,7 +41,25 @@ func fakeCDP(t *testing.T) *httptest.Server {
 			"id":     req.ID,
 			"result": map[string]any{"data": base64.StdEncoding.EncodeToString(pngBytes)},
 		})
+	}
+}
+
+// fakeCDP serves /json/list plus one page debugger socket that answers
+// Page.captureScreenshot with pngBytes.
+func fakeCDP(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/devtools/page/7"
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"id": "7", "type": "page", "url": "https://example.test/login", "webSocketDebuggerUrl": wsURL},
+			{"id": "8", "type": "service_worker", "url": "", "webSocketDebuggerUrl": wsURL + "-worker"},
+			{"id": "0", "type": "page", "url": "about:blank", "webSocketDebuggerUrl": wsURL + "-blank"},
+		})
 	})
+	mux.HandleFunc("/devtools/page/7", pageSocket(upgrader))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -121,5 +126,34 @@ func TestCaptureSkipsWhenCDPClosesSocket(t *testing.T) {
 
 	if _, ok := Capture(Config{Base: base, Dir: dir, Endpoint: srv.URL}, "mcp__browser__browser_navigate"); ok {
 		t.Fatal("capture claimed success after the page socket closed")
+	}
+}
+
+// TestCaptureUsesNewestPageWhenBlank covers a browser that just opened a blank
+// tab: the newest target wins even though an older page has a real URL.
+func TestCaptureUsesNewestPageWhenBlank(t *testing.T) {
+	base := t.TempDir()
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"id": "9", "type": "page", "url": "about:blank", "webSocketDebuggerUrl": wsBase + "/devtools/page/9"},
+			{"id": "7", "type": "page", "url": "https://example.test/older", "webSocketDebuggerUrl": wsBase + "/devtools/page/7"},
+		})
+	})
+	mux.HandleFunc("/devtools/page/9", pageSocket(upgrader))
+
+	shot, ok := Capture(Config{Base: base, Dir: filepath.Join(base, "sessions", "conv-1"), Endpoint: srv.URL}, "mcp__browser__browser_navigate")
+	if !ok {
+		t.Fatal("capture failed on the newest blank page")
+	}
+	if shot.URL != "about:blank" {
+		t.Fatalf("captured %q instead of the most recently active page %q", shot.URL, "about:blank")
+	}
+	if _, err := os.Stat(filepath.Join(base, filepath.FromSlash(shot.Path))); err != nil {
+		t.Fatalf("blank page shot missing: %v", err)
 	}
 }

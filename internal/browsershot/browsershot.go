@@ -74,9 +74,9 @@ func Capture(cfg Config, tool string) (Shot, bool) {
 	return Shot{Path: path, URL: pageURL, Tool: tool, At: time.Now().UnixMilli()}, true
 }
 
-// activePage lists the endpoint's page targets and returns the first real page's
-// debugger socket; about:blank tabs are skipped because they trail the browser
-// driver's own startup page.
+// activePage returns the most recently active page's debugger socket. Chrome
+// lists targets in descending last-activity order, so the first page target is
+// the newest one even when it is still about:blank.
 func activePage(ctx context.Context, endpoint string) (wsURL, pageURL string, ok bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/json/list", nil)
 	if err != nil {
@@ -93,15 +93,6 @@ func activePage(ctx context.Context, endpoint string) (wsURL, pageURL string, ok
 	var targets []target
 	if err := json.NewDecoder(resp.Body).Decode(&targets); err != nil {
 		return "", "", false
-	}
-	for _, tgt := range targets {
-		if tgt.Type != "page" || tgt.WebSocketDebuggerURL == "" {
-			continue
-		}
-		if tgt.URL == "" || tgt.URL == "about:blank" {
-			continue
-		}
-		return tgt.WebSocketDebuggerURL, tgt.URL, true
 	}
 	for _, tgt := range targets {
 		if tgt.Type == "page" && tgt.WebSocketDebuggerURL != "" {
