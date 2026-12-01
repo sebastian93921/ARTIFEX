@@ -258,6 +258,7 @@ func init() {
 	Register("cleanup renamed vars: %w", "cleanup renamed vars: %w")
 	Register("seed interactive_shell defaults: %w", "seed interactive_shell defaults: %w")
 	Register("seed browser mcp: %w", "seed browser mcp: %w")
+	Register("seed browser mcp visibility: %w", "seed browser mcp visibility: %w")
 	Register("seed skill visibility: %w", "seed skill visibility: %w")
 	Register("seed intercept rules: %w", "seed intercept rules: %w")
 	Register("seed intercept rules v2: %w", "seed intercept rules v2: %w")
