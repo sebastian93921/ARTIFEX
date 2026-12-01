@@ -1,7 +1,6 @@
 # Documentation
 
 - [Setup and operation](../README.md)
-- [Provenance and modifications](PROVENANCE.md)
 - [Verification and known limitations](VERIFICATION.md)
 - [LLM provider templates](llm-providers.md)
 - [Claude Code, Codex and Pi adapter](../adapters/agent/README.md)

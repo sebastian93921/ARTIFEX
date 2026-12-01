@@ -1,6 +1,8 @@
 <div align="center">
 
-# ARTIFEX
+<h1 align="center">
+  <img src="web/public/artifex.svg" alt="ARTIFEX logo" width="44" height="44" align="absmiddle">ARTIFEX
+</h1>
 
 An LLM multi-agent autonomous penetration-testing system (Go backend + Next.js frontend)
 
@@ -9,11 +11,6 @@ An LLM multi-agent autonomous penetration-testing system (Go backend + Next.js f
 </div>
 
 ---
-
-> **About this project.** ARTIFEX — an LLM multi-agent autonomous penetration-testing system by
-> [Autumn-27](https://github.com/Autumn-27/ARTEX) (Baidu "Agent+" attack-defense challenge champion
-> project). This tree is a fork of ARTEX rebranded as **ARTIFEX** with attribution retained; it has
-> since diverged substantially from upstream.
 
 > **Authorization.** This is a security-testing tool. Use it only against systems you own or are
 > explicitly authorized to test. The upstream usage restrictions still apply — read them below.
@@ -35,7 +32,7 @@ and `max_timeout_seconds` as remote ones, so a single GPU box can run the whole 
 
 ## Language
 
-English is the only interface language. The server's durable default is
+English and Traditional Chinese (zh-HK) are the supported interface languages. The server's durable default is
 `language` in system settings; `ARTIFEX_LANGUAGE` supplies the environment fallback. Operating-system
 `LANG` does not select the application language.
 
@@ -48,14 +45,18 @@ includes the bundled skill guidance.
 
 ## Screenshots
 
-Captures from the original upstream ARTEX (Chinese interface); the English build follows the same
-layout. They show the bundled demo data, not scans of live targets.
+Captures from this fork's English build, taken from a live installation. The task views show a
+demo assessment of the operator's own site; the dashboard shows aggregate figures only.
 
 | Dashboard | Tasks |
 | :---: | :---: |
 | ![Dashboard](screenshots/dashboard.png) | ![Task list](screenshots/tasks.png) |
+| Task detail — sessions | Exploration paths |
+| ![Task sessions](screenshots/sessions.png) | ![Exploration graph](screenshots/graph.png) |
 | Findings | LLM |
 | ![Findings](screenshots/findings.png) | ![LLM](screenshots/llm.png) |
+| Browser MCP | Browser engine |
+| ![Browser MCP](screenshots/mcp.png) | ![Browser engine](screenshots/settings.png) |
 
 ---
 
@@ -68,6 +69,7 @@ reusing the upstream component and theme.
 
 ## What's new
 
+- **Browser MCP and selectable browser engine** — a built-in Playwright MCP with per-agent visibility, a Patchright stealth Chromium sidecar or stock Chromium, and automatic page screenshots attached to every browser tool call.
 - **Task concurrency control** — a single `max_active_tasks` admission setting: the engine admits tasks under the cap, paused tasks no longer consume a slot, and newly created tasks are admitted correctly.
 - **LLM pool concurrency** — per-profile request-concurrency caps and slot leases that reserve a profile slot for a whole intent run, plus a per-profile max timeout (`max_timeout_seconds`) and compaction slot-wait scaling with the profile budget.
 - **Task integration and API keys** — scoped, revocable API keys with optional expiry, and idempotent submission APIs with request-ID replay protection and canonical-host admission.
@@ -117,7 +119,7 @@ The script detects (and optionally installs) Docker, then lets you choose **① 
 **② build and run locally**:
 
 - **① All-in-Docker**: enter one Postgres password (press Enter for a random one) → it writes
-  `.env` → `docker compose up -d`.
+  `.env` → builds the image on the host network → `docker compose up -d`.
 - **② Local**: pick a database (connect to an existing one, or start one with Docker) → it
   generates `config.json` → `go` compiles a single binary with the frontend embedded → start.
 
@@ -132,12 +134,10 @@ password).
 git clone https://github.com/sebastian93921/ARTIFEX.git
 cd artifex
 cp .env.example .env          # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
-docker compose up -d --build  # builds the artifex image locally + postgres
+docker build --network=host -t artifex:local .   # host network: BuildKit's bridge can time out on proxy.golang.org/npm via VPN
+docker compose up -d          # starts the app + postgres
 # → http://localhost:8787
 ```
-
-> The default compose file **builds the image locally** from this source. To use a published
-> release image from `ghcr.io/autumn-27/artifex`, explicitly select its version in compose.
 
 The image bundles common tools (ripgrep/curl/vim/npm/nmap…); `./skills` and `./data` are
 bind-mounted so they persist.
@@ -163,27 +163,7 @@ servers usually open the event stream with `GET /sse` and then receive JSON-RPC 
 `/message?sessionId=...` the server returns; set the URL to `/sse` and the header to
 `Authorization=Bearer <token>`.
 
-### Option 3: download a prebuilt binary (Releases)
-
-> Download a platform archive from [Releases](https://github.com/sebastian93921/ARTIFEX/releases).
-> The archive for each platform is
-> `artifex-<version>-<os>-<arch>.zip`, unpacking to `artifex` + `start.sh`
-> (`start.bat` on Windows) + `skills/` + `config.example.json`:
-
-The archive also includes `adapters/agent/`; see the [agent setup instructions](adapters/agent/README.md).
-
-```bash
-cp config.example.json config.json   # fill in the database connection
-./start.sh                            # → http://localhost:8787
-```
-
-> Start with `start.sh` / `start.bat`, not `./artifex` directly. It is a supervisor: after the
-> program exits it decides, from the exit code, whether to relaunch, and the
-> [in-app one-click update](#option-1-in-app-one-click-update-recommended) relies on it to swap in
-> the new build. Running `./artifex` directly means an update will not be relaunched.
-> To run in the background: `nohup ./start.sh >artifex.log 2>&1 &`.
-
-### Option 4: build a single binary from source
+### Option 3: build a single binary from source
 
 ```bash
 # 1) export the frontend as static files
@@ -199,15 +179,23 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 > The build source path stays `./cmd/artifex` and the Go module stays `github.com/sebastian93921/artifex`
 > for compatibility with upstream. Only the output binary is named `artifex`.
 
-### Option 5: build cross-platform release archives
+> Start with `start.sh` / `start.bat`, not `./artifex` directly. It is a supervisor: after the
+> program exits it decides, from the exit code, whether to relaunch. Running `./artifex` directly
+> means a crash will not be relaunched.
+> To run in the background: `nohup ./start.sh >artifex.log 2>&1 &`.
+
+### Option 4: build cross-platform release archives
 
 `build.sh` builds and embeds the frontend, strips debug info with the Go linker, and zips each
 release. Release mode builds Linux amd64/arm64, macOS amd64/arm64, and Windows amd64 by default:
 
 ```bash
 ./build.sh --release
-# output: dist/artifex-0.3.3-*.zip
+# output: dist/artifex-<version>-*.zip
 ```
+
+Each archive is `artifex-<version>-<os>-<arch>.zip`, unpacking to `artifex` + `start.sh`
+(`start.bat` on Windows) + `skills/` + `config.example.json`; it also includes `adapters/agent/`.
 
 UPX-packed self-extracting binaries can clash with some Linux kernels, virtualization, or security
 policies, so UPX is off by default. Set custom targets with `ARTIFEX_TARGETS`, and pass `--upx` explicitly when you have confirmed the target is compatible:
@@ -222,77 +210,27 @@ ARTIFEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ## Updating
 
 > Updates swap the program only; your data stays put. The Postgres volume `pgdata`, `./data`
-> (jwt.key / SQLite / …), and `./skills` are all preserved. **Database migrations run on their
+> (sessions, transcripts, archives, traffic), and `./skills` are all preserved. **Database migrations run on their
 > own** — `artifex` re-runs `schema.sql` idempotently on every start (including `ADD COLUMN` /
 > `CREATE INDEX IF NOT EXISTS`), so "restart is migrate." Still, back up `./data` and the database
 > before upgrading.
 
-### Option 1: in-app one-click update (recommended)
-
-On the **System configuration** page (sidebar "System configuration" → `/system/settings`), the
-**Version and updates** card checks for and installs new versions without logging into the server.
-
-After you click "Update": it downloads the release for your platform → checks it against the
-release's `SHA256SUMS` → smoke-tests the new binary with `-h` → stages it as `artifex.new` →
-the program exits and `start.sh` / `start.bat` relaunches it to finish the swap. The page waits for
-the new version to come up and refreshes.
-
-- **A failed update leaves no broken program**: if verification or the smoke test fails, the staged
-  file is discarded and the current version keeps running. If a swapped-in version fails to start
-  three times in a row, it rolls back to `artifex.old` automatically (the failed one is kept as
-  `artifex.failed` for inspection).
-- **Roll back anytime**: the previous version is kept as `artifex.old`, and the card has a
-  "Roll back to previous version" button. Note that the database schema does not roll back.
-- **Updating interrupts running tasks** — an update is a restart, so do it when idle.
-- **Development builds get no updates**: this is disabled when the version is `dev` or a
-  `git describe` string with a suffix, so a release does not overwrite a locally built debug binary.
-- **Under Docker, only the program changes, not the image**: the playwright / nmap toolchains in the
-  image do not upgrade along with it, and rebuilding the container with `docker compose up -d` reverts
-  to the versions baked into the image. To upgrade the image too, use
-  `docker compose pull artifex && docker compose up -d artifex` (once a published image exists;
-  otherwise `docker compose up -d --build artifex`).
-- If reaching GitHub needs a proxy, configure the **global proxy** on the same page and the update
-  path uses it. Updates download only from GitHub domains and force HTTPS.
-
-### Option 2: one-click update script
-
-```bash
-cd artifex
-./update.sh
-```
-
-The script optionally runs `git pull` first, then lets you choose **① Docker update** or
-**② local build update** (matching `install.sh`):
-
-- **① Docker**: rebuild the current checkout with `docker compose build artifex`, then
-  recreate the service with `docker compose up -d artifex`.
-- **② Local**: rebuild the frontend static output → recompile `./artifex` (restart the process
-  to apply).
-
-### Option 3: Docker Compose (manual)
+### Option 1: Docker Compose (manual)
 
 ```bash
 cd artifex
 git pull                       # update compose / scripts (optional)
-# To pin a source version, check out a reviewed tag or commit before building.
-docker compose up -d --build artifex   # rebuild from source and restart → auto-migrate schema
+# Build on the host network: BuildKit's default bridge can time out on
+# proxy.golang.org / npm when the host reaches them through a VPN or tunnel.
+docker build --network=host -t artifex:local .
+docker compose up -d artifex   # recreate from the freshly built image → auto-migrate schema
 docker image prune -f          # clean up old images (optional)
 ```
 
 > Once a published image exists and compose explicitly selects it, replace the build step with
 > `docker compose pull artifex && docker compose up -d artifex`.
 
-### Option 4: prebuilt binary (Releases)
-
-Download the new `artifex-<version>-<os>-<arch>.zip`, stop the old process,
-overwrite `artifex` and `skills/` (keep your `config.json` and `data/`), and restart:
-
-```bash
-cp -r <unpacked>/skills ./ && cp <unpacked>/artifex ./
-./start.sh
-```
-
-### Option 5: build from source
+### Option 2: build from source
 
 ```bash
 git pull
@@ -337,6 +275,26 @@ configuration" page. Optional: `ARTIFEX_LLM_PROVIDER` / `ARTIFEX_LLM_MODEL` / `A
 
 **Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` is frontend + API, `-proxy` is the
 traffic-capture proxy). The start script passes flags straight through to `artifex`.
+
+### Browser MCP
+
+ARTIFEX ships a built-in Playwright MCP server named `browser`; agents use it for JS-heavy pages,
+cookie/session flows and page-evidence capture, and its tools (`mcp__browser__*`) are visible to the
+planner, worker, main agent and penetration-testing agents.
+
+> **Upgrading from an older build?** The seed inserts the `browser` row only when it is absent, so
+> databases created before the browser MCP became default-on kept their existing row disabled —
+> workers then had no browser tools and fell back to ad-hoc scripts. Current builds carry a one-time
+> `browser_mcp_default_v1` migration that enables the built-in row on the first start after upgrade;
+> a later opt-out is left alone. If the row is still disabled, open **System → MCP**, enable
+> `browser` and press **Refresh** so its tool cache is populated; the tools reach agents on their
+> next run. The built-in row can be disabled, not deleted.
+
+The engine is selected in **System settings → Browser engine**: **Patchright (stealth)** (default)
+attaches the MCP to a stealth Chromium sidecar over CDP and keeps its egress on the recording proxy;
+**Stock Chromium** lets Playwright launch its own browser. The switch applies on the next MCP start.
+After every browser tool call the active page is captured to `tasks/<id>/i<n>/browser-*.png` and
+attached to the activity as a thumbnail (best-effort; retention removes it with the task).
 
 ### Reverse-proxy deployment (HTTPS / only expose 443)
 
@@ -400,7 +358,6 @@ evidence and report are always kept. You can also set "Fixed" by hand from the s
 
 This version's history is viewed through the vulnerability detail and the session; it is not yet in
 the vulnerability report export or the task archive, and it is not auto-linked to a traffic capture.
-Demo mode only produces clearly labeled simulated records and does not touch real targets.
 
 ### Local run and tests
 
@@ -410,14 +367,14 @@ Demo mode only produces clearly labeled simulated records and does not touch rea
 
 - Backend: `go run ./cmd/artifex` (without `-tags embedui` the frontend is not embedded)
 - Frontend: `cd web && npm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
-- Tests: `go test ./...`
+- Tests: `go test ./...` against a disposable PostgreSQL database (recipe in [AGENTS.md](AGENTS.md))
 - Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
 ---
 
 ## Architecture
 
-ARTIFEX (ARTIFEX under the hood) is an **LLM multi-agent autonomous penetration system**: a single
+ARTIFEX is an **LLM multi-agent autonomous penetration system**: a single
 Go backend (with the Next.js frontend embedded) plus PostgreSQL. Agent capabilities come from the
 [`norma`](https://github.com/Autumn-27/norma) SDK (`agentcore` / `tool` / `permission` / `harness` /
 `memory` / `transcript`). The core is a **two-graph architecture**, with two autonomy mechanisms
@@ -429,7 +386,7 @@ multi-round shared todolist that keeps the attack chain stable**.
 ```mermaid
 flowchart TB
   subgraph FE["Frontend Next.js (embedded in the single binary via go:embed)"]
-    UI["Dashboard · Tasks · Assets · Coverage graph · Traffic · Workspace · System config"]
+    UI["Dashboard · Tasks · Assets · Coverage graph · Traffic · Workspace · System settings"]
   end
   subgraph SRV["server (Go net/http)"]
     API["REST /api/*  JWT auth  SSE"]
@@ -619,23 +576,6 @@ flowchart TB
 So the attack chain still **advances steadily, without repeats or reordering** in an "event-driven +
 stateless session" setting — the key to how the system walks a multi-step exploitation chain on its
 own.
-
----
-
-## Provenance
-
-ARTIFEX is [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX), rebranded as ARTIFEX in this tree (an intermediate ScopeWeaver rebrand was reverted
-before this rename); the tree has since diverged substantially from upstream. The Go module
-(`github.com/sebastian93921/artifex`), the build source path (`./cmd/artifex`), the `ARTIFEX_*` config/env
-keys, and the `artifex` database defaults are original. The executable is `artifex`; release archives
-follow `artifex-<version>-<os>-<arch>.zip`. An intermediate Korean localization was removed; English
-is the only interface language, and unsupported `ARTIFEX_LANGUAGE`/`?lang=ko` values negotiate back
-to English. See [docs/PROVENANCE.md](docs/PROVENANCE.md).
-
-### Screenshots
-
-The captures in `screenshots/` are the original upstream ARTEX images (Chinese interface),
-unchanged and credited to upstream.
 
 ---
 

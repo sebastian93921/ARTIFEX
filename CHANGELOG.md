@@ -1,6 +1,6 @@
 # Upstream ARTEX changelog
 
-This is the translated upstream ARTEX history from baseline `160fe13`, preserving its original dates, contributors and technical history. These entries are not ARTEX releases. ARTEX's 2026-10-02 modifications are recorded separately in [provenance](docs/PROVENANCE.md). Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+This is the translated upstream ARTEX history from baseline `160fe13`, preserving its original dates, contributors and technical history. These entries are not ARTEX releases. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Latest changes
 
@@ -35,6 +35,9 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 #### Known limits
 - The stealth engine does not bypass strict Cloudflare managed challenges from a datacenter IP: on nowsecure.nl, curl returned 403 and the patchright browser returned 403 with the challenge page after 25s. It is intended for session-cookie flows, JS-heavy pages and evidence capture, not as a universal bot-detection bypass.
+
+#### Fixed
+- Existing databases that already had a `browser` MCP row kept it disabled after the seed became default-on, because the insert is `ON CONFLICT DO NOTHING`. A one-time `browser_mcp_default_v1` migration now enables the built-in server on the first start after upgrade; a later user opt-out is preserved because the migration runs once.
 
 ### Skills
 #### Added
@@ -88,8 +91,8 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
   point `./cmd/artifex`, `ARTIFEX_*` env/config keys, `artifex_locale` cookie, `artifex` database
   defaults, `ARTIFEX` login username default, executable/archive names and Docker Compose names.
   Selfupdate now resolves releases from `sebastian93921/ARTIFEX`. Upstream attribution to
-  [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) at commit `160fe13` is retained in
-  [docs/PROVENANCE.md](docs/PROVENANCE.md). Existing databases keep their configured users; the
+  [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) at commit `160fe13` is retained in the
+  README credits. Existing databases keep their configured users; the
   `artex` DB name/role must be renamed when upgrading a deployed instance.
 - Removed the internal integration client's name from the public tree: renamed
   `docs/task-integration.md` (was the client-specific contract doc) and its
