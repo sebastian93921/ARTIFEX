@@ -32,7 +32,7 @@ and `max_timeout_seconds` as remote ones, so a single GPU box can run the whole 
 
 ## Language
 
-English is the only interface language. The server's durable default is
+English and Traditional Chinese (zh-HK) are the supported interface languages. The server's durable default is
 `language` in system settings; `ARTIFEX_LANGUAGE` supplies the environment fallback. Operating-system
 `LANG` does not select the application language.
 
@@ -119,7 +119,7 @@ The script detects (and optionally installs) Docker, then lets you choose **① 
 **② build and run locally**:
 
 - **① All-in-Docker**: enter one Postgres password (press Enter for a random one) → it writes
-  `.env` → `docker compose up -d`.
+  `.env` → builds the image on the host network → `docker compose up -d`.
 - **② Local**: pick a database (connect to an existing one, or start one with Docker) → it
   generates `config.json` → `go` compiles a single binary with the frontend embedded → start.
 
@@ -163,26 +163,7 @@ servers usually open the event stream with `GET /sse` and then receive JSON-RPC 
 `/message?sessionId=...` the server returns; set the URL to `/sse` and the header to
 `Authorization=Bearer <token>`.
 
-### Option 3: download a prebuilt binary (Releases)
-
-> Download a platform archive from [Releases](https://github.com/sebastian93921/ARTIFEX/releases).
-> The archive for each platform is
-> `artifex-<version>-<os>-<arch>.zip`, unpacking to `artifex` + `start.sh`
-> (`start.bat` on Windows) + `skills/` + `config.example.json`:
-
-The archive also includes `adapters/agent/`; see the [agent setup instructions](adapters/agent/README.md).
-
-```bash
-cp config.example.json config.json   # fill in the database connection
-./start.sh                            # → http://localhost:8787
-```
-
-> Start with `start.sh` / `start.bat`, not `./artifex` directly. It is a supervisor: after the
-> program exits it decides, from the exit code, whether to relaunch. Running `./artifex` directly
-> means a crash will not be relaunched.
-> To run in the background: `nohup ./start.sh >artifex.log 2>&1 &`.
-
-### Option 4: build a single binary from source
+### Option 3: build a single binary from source
 
 ```bash
 # 1) export the frontend as static files
@@ -198,15 +179,23 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 > The build source path stays `./cmd/artifex` and the Go module stays `github.com/sebastian93921/artifex`
 > for compatibility with upstream. Only the output binary is named `artifex`.
 
-### Option 5: build cross-platform release archives
+> Start with `start.sh` / `start.bat`, not `./artifex` directly. It is a supervisor: after the
+> program exits it decides, from the exit code, whether to relaunch. Running `./artifex` directly
+> means a crash will not be relaunched.
+> To run in the background: `nohup ./start.sh >artifex.log 2>&1 &`.
+
+### Option 4: build cross-platform release archives
 
 `build.sh` builds and embeds the frontend, strips debug info with the Go linker, and zips each
 release. Release mode builds Linux amd64/arm64, macOS amd64/arm64, and Windows amd64 by default:
 
 ```bash
 ./build.sh --release
-# output: dist/artifex-0.3.3-*.zip
+# output: dist/artifex-<version>-*.zip
 ```
+
+Each archive is `artifex-<version>-<os>-<arch>.zip`, unpacking to `artifex` + `start.sh`
+(`start.bat` on Windows) + `skills/` + `config.example.json`; it also includes `adapters/agent/`.
 
 UPX-packed self-extracting binaries can clash with some Linux kernels, virtualization, or security
 policies, so UPX is off by default. Set custom targets with `ARTIFEX_TARGETS`, and pass `--upx` explicitly when you have confirmed the target is compatible:
@@ -221,7 +210,7 @@ ARTIFEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ## Updating
 
 > Updates swap the program only; your data stays put. The Postgres volume `pgdata`, `./data`
-> (jwt.key / SQLite / …), and `./skills` are all preserved. **Database migrations run on their
+> (sessions, transcripts, archives, traffic), and `./skills` are all preserved. **Database migrations run on their
 > own** — `artifex` re-runs `schema.sql` idempotently on every start (including `ADD COLUMN` /
 > `CREATE INDEX IF NOT EXISTS`), so "restart is migrate." Still, back up `./data` and the database
 > before upgrading.
@@ -241,17 +230,7 @@ docker image prune -f          # clean up old images (optional)
 > Once a published image exists and compose explicitly selects it, replace the build step with
 > `docker compose pull artifex && docker compose up -d artifex`.
 
-### Option 2: prebuilt binary (Releases)
-
-Download the new `artifex-<version>-<os>-<arch>.zip`, stop the old process,
-overwrite `artifex` and `skills/` (keep your `config.json` and `data/`), and restart:
-
-```bash
-cp -r <unpacked>/skills ./ && cp <unpacked>/artifex ./
-./start.sh
-```
-
-### Option 3: build from source
+### Option 2: build from source
 
 ```bash
 git pull
@@ -379,7 +358,6 @@ evidence and report are always kept. You can also set "Fixed" by hand from the s
 
 This version's history is viewed through the vulnerability detail and the session; it is not yet in
 the vulnerability report export or the task archive, and it is not auto-linked to a traffic capture.
-Demo mode only produces clearly labeled simulated records and does not touch real targets.
 
 ### Local run and tests
 
@@ -389,7 +367,7 @@ Demo mode only produces clearly labeled simulated records and does not touch rea
 
 - Backend: `go run ./cmd/artifex` (without `-tags embedui` the frontend is not embedded)
 - Frontend: `cd web && npm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
-- Tests: `go test ./...`
+- Tests: `go test ./...` against a disposable PostgreSQL database (recipe in [AGENTS.md](AGENTS.md))
 - Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
 ---
@@ -408,7 +386,7 @@ multi-round shared todolist that keeps the attack chain stable**.
 ```mermaid
 flowchart TB
   subgraph FE["Frontend Next.js (embedded in the single binary via go:embed)"]
-    UI["Dashboard · Tasks · Assets · Coverage graph · Traffic · Workspace · System config"]
+    UI["Dashboard · Tasks · Assets · Coverage graph · Traffic · Workspace · System settings"]
   end
   subgraph SRV["server (Go net/http)"]
     API["REST /api/*  JWT auth  SSE"]
@@ -607,9 +585,9 @@ ARTIFEX is [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX), rebranded as A
 before this rename); the tree has since diverged substantially from upstream. The Go module
 (`github.com/sebastian93921/artifex`), the build source path (`./cmd/artifex`), the `ARTIFEX_*` config/env
 keys, and the `artifex` database defaults are original. The executable is `artifex`; release archives
-follow `artifex-<version>-<os>-<arch>.zip`. An intermediate Korean localization was removed; English
-is the only interface language, and unsupported `ARTIFEX_LANGUAGE`/`?lang=ko` values negotiate back
-to English. See [docs/PROVENANCE.md](docs/PROVENANCE.md).
+follow `artifex-<version>-<os>-<arch>.zip`. An intermediate Korean localization was removed; the interface ships in
+English and Traditional Chinese, and unsupported `ARTIFEX_LANGUAGE` / `?lang` values negotiate back
+to the server default. See [docs/PROVENANCE.md](docs/PROVENANCE.md).
 
 ### Screenshots
 

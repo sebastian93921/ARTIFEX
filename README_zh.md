@@ -26,7 +26,7 @@ ARTIFEX 設計成可以完全喺你自己嘅硬件上運行。任何 OpenAI/Anth
 
 ## 語言
 
-英文是唯一的界面語言。服務端的持久默認值是系統設置中的 `language`；`ARTIFEX_LANGUAGE` 提供環境變量層面的回退。操作系統的 `LANG` 不會決定應用語言。
+界面語言為英文與繁體中文（zh-HK）。服務端的持久默認值是系統設置中的 `language`；`ARTIFEX_LANGUAGE` 提供環境變量層面的回退。操作系統的 `LANG` 不會決定應用語言。
 
 請求依次參考 `lang` 參數、受支持的 `Accept-Language` 偏好、`artifex_locale` cookie，最後是服務端默認值。通過 HTTP 新建的任務會在隊列與重啓之間保留其語言；未保存語言的舊任務使用服務端默認值。內置 agent 引導與輸出指令使用本次運行的語言；用户編輯過的模板與已存儲的證據保持原樣。報告/CSV/ZIP 標籤使用導出請求的語言。[完整文檔](docs/README.md)包含內置技能指引。
 
@@ -93,7 +93,7 @@ cd artifex
 
 腳本會檢測（並可選安裝）Docker，然後讓你選擇 **① 全部 Docker** 或 **② 本地編譯運行**：
 
-- **① 全部 Docker**：填一個 Postgres 密碼（回車則隨機生成）→ 自動寫入 `.env` → `docker compose up -d`。
+- **① 全部 Docker**：填一個 Postgres 密碼（回車則隨機生成）→ 自動寫入 `.env` → 用 host network 構建鏡像 → `docker compose up -d`。
 - **② 本地**：選擇數據庫（連接已有數據庫，或用 Docker 起一個）→ 自動生成 `config.json` → `go` 編譯內嵌前端的單二進制 → 啓動。
 
 啓動後打開 **http://localhost:8787**（首次訪問會進入 `/setup` 設置管理員密碼）。
@@ -128,23 +128,7 @@ docker compose up -d          # 啟動應用 + postgres
 
 遠程 MCP 可在系統設置中選擇 `http`（Streamable HTTP）或 `sse`（舊版 SSE）。舊版 SSE 服務通常使用 `GET /sse` 建立事件流，再通過服務返回的 `/message?sessionId=...` 接收 JSON-RPC 請求；配置時將 URL 填為 `/sse`，請求頭按 `Authorization=Bearer <token>` 填寫。
 
-### 方式三：下載預編譯二進制（Releases）
-
-> 從 [Releases](https://github.com/sebastian93921/ARTIFEX/releases) 下載對應平台的壓縮包。每個平台的壓縮包為
-> `artifex-<version>-<os>-<arch>.zip`，解壓得到 `artifex` + `start.sh`
-> （Windows 為 `start.bat`）+ `skills/` + `config.example.json`：
-
-壓縮包內還包含 `adapters/agent/`；參見 [agent 配置説明](adapters/agent/README.md)。
-
-```bash
-cp config.example.json config.json   # 填好數據庫連接
-./start.sh                            # → http://localhost:8787
-```
-
-> 請用 `start.sh` / `start.bat` 啓動，而不是直接運行 `./artifex`。它是個守護腳本：程序退出後按退出碼決定是否重新拉起；直接運行 `./artifex` 時，崩潰後不會被重新拉起。
-> 後台常駐：`nohup ./start.sh >artifex.log 2>&1 &`。
-
-### 方式四：從源碼編譯單二進制
+### 方式三：從源碼編譯單二進制
 
 ```bash
 # 1) 將前端導出為靜態文件
@@ -159,14 +143,19 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 
 > 為兼容上游，構建源路徑保持 `./cmd/artifex`，Go module 保持 `github.com/sebastian93921/artifex`。僅輸出的二進制名為 `artifex`。
 
-### 方式五：構建跨平台 Release 壓縮包
+> 請用 `start.sh` / `start.bat` 啓動，而不是直接運行 `./artifex`。它是個守護腳本：程序退出後按退出碼決定是否重新拉起；直接運行 `./artifex` 時，崩潰後不會被重新拉起。
+> 後台常駐：`nohup ./start.sh >artifex.log 2>&1 &`。
+
+### 方式四：構建跨平台 Release 壓縮包
 
 `build.sh` 會構建並嵌入前端，用 Go linker 去除調試信息，並將每個發佈版本壓縮為 zip。Release 模式默認生成 Linux amd64/arm64、macOS amd64/arm64 與 Windows amd64：
 
 ```bash
 ./build.sh --release
-# 產物：dist/artifex-0.3.3-*.zip
+# 產物：dist/artifex-<version>-*.zip
 ```
+
+每個壓縮包為 `artifex-<version>-<os>-<arch>.zip`，解壓得到 `artifex` + `start.sh`（Windows 為 `start.bat`）+ `skills/` + `config.example.json`；內含 `adapters/agent/`。
 
 UPX 自解壓二進制可能與部分 Linux 內核、虛擬化環境或安全策略不兼容，因此默認不啓用 UPX。可用 `ARTIFEX_TARGETS` 自定義目標平台；確認目標環境兼容後，再顯式傳入 `--upx`：
 
@@ -179,7 +168,7 @@ ARTIFEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 
 ## 更新升級
 
-> 升級只換程序、不動數據：Postgres 數據卷 `pgdata`、`./data`（jwt.key / SQLite 等）與 `./skills` 都會保留。**數據庫遷移自動執行**——`artifex` 每次啓動都會冪等地重跑 `schema.sql`（包括 `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`），即「重啓即遷移」。升級前仍請備份 `./data` 與數據庫。
+> 升級只換程序、不動數據：Postgres 數據卷 `pgdata`、`./data`（sessions / transcripts / archives / traffic）與 `./skills` 都會保留。**數據庫遷移自動執行**——`artifex` 每次啓動都會冪等地重跑 `schema.sql`（包括 `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`），即「重啓即遷移」。升級前仍請備份 `./data` 與數據庫。
 
 ### 方式一：Docker Compose（手動）
 
@@ -195,16 +184,7 @@ docker image prune -f          # 清理舊鏡像（可選）
 
 > 一旦有了已發佈的鏡像且 compose 顯式選用它，請將構建步驟替換為 `docker compose pull artifex && docker compose up -d artifex`。
 
-### 方式二：預編譯二進制（Releases）
-
-下載新的 `artifex-<version>-<os>-<arch>.zip`，停掉舊進程，覆蓋 `artifex` 與 `skills/`（保留你的 `config.json` 與 `data/`），然後重啓：
-
-```bash
-cp -r <解壓目錄>/skills ./ && cp <解壓目錄>/artifex ./
-./start.sh
-```
-
-### 方式三：從源碼編譯
+### 方式二：從源碼編譯
 
 ```bash
 git pull
@@ -291,7 +271,7 @@ server {
 
 新版後端首次啓動會預置可編輯的「漏洞複測」（`retester`）agent，可在 agent 管理中配置其提示詞、LLM、運行預算與工具。默認使用其綁定的 LLM，未綁定則使用全局激活配置。當複測會話成功完成且結論為「已修復」時，系統自動將漏洞處置狀態設為「已修復」；執行中、失敗、停止或其他結論則保留原狀態。原始證據與報告始終保留。也可以在狀態下拉菜單中手動選擇「已修復」。
 
-本版本的歷史記錄通過漏洞詳情與會話查看；暫未納入漏洞報告導出與任務歸檔，也不會自動關聯流量捕獲。演示模式只生成明確標註的模擬記錄，不會觸碰真實目標。
+本版本的歷史記錄通過漏洞詳情與會話查看；暫未納入漏洞報告導出與任務歸檔，也不會自動關聯流量捕獲。
 
 ### 本地運行與測試
 
@@ -301,7 +281,7 @@ server {
 
 - 後端：`go run ./cmd/artifex`（不帶 `-tags embedui` 則不內嵌前端）
 - 前端：`cd web && npm run dev`（`/api` 反向代理到後端，帶熱更新）
-- 測試：`go test ./...`
+- 測試：`go test ./...`（需要 disposable PostgreSQL 資料庫，recipe 見 [AGENTS.md](AGENTS.md)）
 - Mock 預覽（無後端）：`cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
 ---
@@ -315,7 +295,7 @@ ARTIFEX 是一套 **LLM 多 agent 自主滲透系統**：單體 Go 後端（內�
 ```mermaid
 flowchart TB
   subgraph FE["前端 Next.js（通過 go:embed 內嵌進單二進制）"]
-    UI["儀表盤 · 任務 · 資產 · 覆蓋圖 · 流量 · 工作空間 · 系統配置"]
+    UI["儀表盤 · 任務 · 資產 · 覆蓋圖 · 流量 · 工作空間 · 系統設置"]
   end
   subgraph SRV["server（Go net/http）"]
     API["REST /api/*  JWT 鑑權  SSE"]
@@ -478,7 +458,7 @@ flowchart TB
 
 ## 出處
 
-ARTIFEX 基於 [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX)，並已在本樹中更名為 ARTIFEX（中間曾有一個 ScopeWeaver 更名，已在此更名前回退）；本樹此後已與上游大幅分岔。Go module（`github.com/sebastian93921/artifex`）、構建源路徑（`./cmd/artifex`）、`ARTIFEX_*` 配置/環境變量鍵與 `artifex` 數據庫默認值均保持原樣。可執行文件名為 `artifex`；發佈壓縮包遵循 `artifex-<version>-<os>-<arch>.zip` 命名。曾有一箇中間版本的韓文本地化，現已移除；英文是唯一的界面語言，不受支持的 `ARTIFEX_LANGUAGE`/`?lang=ko` 取值會回退到英文。參見 [docs/PROVENANCE.md](docs/PROVENANCE.md)。
+ARTIFEX 基於 [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX)，並已在本樹中更名為 ARTIFEX（中間曾有一個 ScopeWeaver 更名，已在此更名前回退）；本樹此後已與上游大幅分岔。Go module（`github.com/sebastian93921/artifex`）、構建源路徑（`./cmd/artifex`）、`ARTIFEX_*` 配置/環境變量鍵與 `artifex` 數據庫默認值均保持原樣。可執行文件名為 `artifex`；發佈壓縮包遵循 `artifex-<version>-<os>-<arch>.zip` 命名。曾有一箇中間版本的韓文本地化，現已移除；界面語言為英文與繁體中文，不受支持的 `ARTIFEX_LANGUAGE` / `?lang` 取值會回退到伺服器預設。參見 [docs/PROVENANCE.md](docs/PROVENANCE.md)。
 
 ### 截圖
 

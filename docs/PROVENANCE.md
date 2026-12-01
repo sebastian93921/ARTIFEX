@@ -3,8 +3,9 @@
 This tree is [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) based on commit `160fe13`,
 rebranded as **ARTIFEX**. An intermediate derivative (ScopeWeaver) had localized and renamed the
 product; that rebrand was reverted to the upstream naming first, and this tree now applies its own
-ARTIFEX naming on top. Beyond naming, the removal of the Korean localization (English-only
-interface) and the optional API key for local-model base URLs, nothing else about the code changed.
+ARTIFEX naming on top. Beyond naming, the removal of the Korean localization (English and
+Traditional Chinese interfaces) and the optional API key for local-model base URLs were the only
+changes at rebrand time; the tree has since diverged.
 
 The `LICENSE` is retained unchanged. Original authorship, contributor acknowledgments and upstream
 changelog history remain attributed to ARTEX by Autumn-27.
