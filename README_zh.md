@@ -185,8 +185,10 @@ ARTIFEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ```bash
 cd artifex
 git pull                       # 更新 compose / 腳本（可選）
-# 若要固定源碼版本，請在構建前檢出經過審查的 tag 或 commit
-docker compose up -d --build artifex   # 從源碼重建並重啓 → 自動遷移 schema
+# 用 host network 構建：主機經 VPN／隧道訪問 proxy.golang.org / npm 時，
+# BuildKit 默認 bridge 可能 TLS timeout。
+docker build --network=host -t artifex:local .
+docker compose up -d artifex   # 用新構建嘅鏡像重建容器 → 自動遷移 schema
 docker image prune -f          # 清理舊鏡像（可選）
 ```
 

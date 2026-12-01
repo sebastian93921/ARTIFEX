@@ -230,8 +230,10 @@ ARTIFEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ```bash
 cd artifex
 git pull                       # update compose / scripts (optional)
-# To pin a source version, check out a reviewed tag or commit before building.
-docker compose up -d --build artifex   # rebuild from source and restart → auto-migrate schema
+# Build on the host network: BuildKit's default bridge can time out on
+# proxy.golang.org / npm when the host reaches them through a VPN or tunnel.
+docker build --network=host -t artifex:local .
+docker compose up -d artifex   # recreate from the freshly built image → auto-migrate schema
 docker image prune -f          # clean up old images (optional)
 ```
 
