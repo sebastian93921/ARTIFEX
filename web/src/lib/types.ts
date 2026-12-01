@@ -672,6 +672,7 @@ export interface Activity {
   detail?: string;
   metadata?: {
     llm_transition?: LLMTransition;
+    browser_shot?: BrowserShot; // page screenshot captured after a browser MCP call
   };
   source_task_id?: string;
   inherited?: boolean;
@@ -688,6 +689,15 @@ export interface LLMAuditProfile {
   name: string;
   format: string;
   model: string;
+}
+
+// BrowserShot is the page screenshot the backend captures after each browser MCP
+// tool call. Path is relative to the data dir (the workspace download root).
+export interface BrowserShot {
+  path: string;
+  url?: string;
+  tool?: string;
+  at?: number;
 }
 
 export interface LLMTransition {
@@ -934,6 +944,8 @@ export interface Settings {
   traffic_capture: boolean;
   agent_traffic_binding: boolean; // Automatic Agent traffic-evidence binding, off by default; manual binding is unaffected.
   llm_record: boolean; // LLM recording switch, off by default; disabled means no calls recorded.
+  // Browser MCP engine: "patchright" (default, stealth sidecar over CDP) or "chromium".
+  browser_engine: string;
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
   web_search_enabled: boolean;

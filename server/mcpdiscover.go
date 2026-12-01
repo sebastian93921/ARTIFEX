@@ -27,6 +27,13 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 		if m.Command == "" {
 			return nil, locale.Errorf("stdio transport requires a command")
 		}
+		if m.Name == browserMCPName {
+			// A stealth-engine MCP is useless without its CDP sidecar; surface the
+			// engine error instead of spawning an MCP that cannot attach.
+			if err := browserEngineEnsure(); err != nil {
+				return nil, err
+			}
+		}
 		return mcp.NewStdioClient(ctx, m.Name, m.Command, jsonStrMap(m.Env), jsonStrSlice(m.Args)...)
 	case "http":
 		if m.URL == "" {

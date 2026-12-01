@@ -4,7 +4,7 @@ import { translate as swt } from "@/i18n/runtime";
 import { useI18n } from "@/i18n";
 import * as React from "react";
 
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, LayersIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import { CpuIcon, FlaskConicalIcon, GlobeIcon, KeyboardIcon, LayersIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,7 @@ export default function SystemSettingsPage() {
 
   const [trafficCapture, setTrafficCapture] = React.useState(false);
   const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
+  const [browserEngine, setBrowserEngine] = React.useState("chromium");
   const [webSearch, setWebSearch] = React.useState(false);
   const [backend, setBackend] = React.useState("ddgs");
   const [braveKeySet, setBraveKeySet] = React.useState(false);
@@ -56,6 +57,7 @@ export default function SystemSettingsPage() {
   const apply = React.useCallback((s: Settings) => {
     setTrafficCapture(!!s.traffic_capture);
     setAgentTrafficBinding(!!s.agent_traffic_binding);
+    setBrowserEngine(s.browser_engine || "chromium");
     setWebSearch(!!s.web_search_enabled);
     setBackend(s.web_search_backend || "ddgs");
     setBraveKeySet(!!s.brave_key_set);
@@ -162,6 +164,23 @@ export default function SystemSettingsPage() {
       .catch((e) => {
         setAgentTrafficBinding(!v);
         toast.error(swt("interface.m0267", { p0: (e as Error).message }));
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const saveBrowserEngine = (v: string) => {
+    const previous = browserEngine;
+    setBrowserEngine(v); // optimistic
+    setSaving(true);
+    api
+      .setSettings({ browser_engine: v })
+      .then((s) => {
+        apply(s);
+        toast.success(swt("interface.m2888"));
+      })
+      .catch((e) => {
+        setBrowserEngine(previous);
+        toast.error(swt("interface.m1450") + (e as Error).message);
       })
       .finally(() => setSaving(false));
   };
@@ -308,6 +327,30 @@ export default function SystemSettingsPage() {
               disabled={!loaded || saving}
               onCheckedChange={toggleTraffic}
             />
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <GlobeIcon className="size-4" />
+              {swt("interface.m2885")}</CardTitle>
+            <CardDescription>
+              {rich("settings.browserEngine", {}, { b: (text) => <b>{text}</b>, code: (text) => <code>{text}</code> })}</CardDescription>
+          </CardHeader>
+          <CardContent className="flex items-center justify-between gap-4">
+            <Label htmlFor="browser-engine" className="text-sm font-normal text-muted-foreground">
+              {browserEngine === "patchright" ? swt("interface.m2887") : swt("interface.m2886")}
+            </Label>
+            <Select value={browserEngine} disabled={!loaded || saving} onValueChange={saveBrowserEngine}>
+              <SelectTrigger id="browser-engine" className="w-48 shrink-0">
+                <SelectValue placeholder={swt("interface.m2886")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="chromium">{swt("interface.m2886")}</SelectItem>
+                <SelectItem value="patchright">{swt("interface.m2887")}</SelectItem>
+              </SelectContent>
+            </Select>
           </CardContent>
         </Card>
 

@@ -1009,6 +1009,14 @@ func (s *Server) pgDeleteMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := pathInt(r, "id")
+	if srvs, err := pg.ListMCP(); err == nil {
+		for _, srv := range srvs {
+			if srv.ID == id && srv.Name == browserMCPName {
+				writeError(w, 400, locale.NewError("the built-in browser MCP can only be disabled, not deleted"))
+				return
+			}
+		}
+	}
 	if err := pg.DeleteMCP(id); err != nil {
 		writeError(w, 500, err)
 		return

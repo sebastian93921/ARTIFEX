@@ -88,6 +88,7 @@ export const en = {
   sendPreference: "This preference is stored <b>only in this browser</b> and does not sync with your account. Set it again after changing browsers or clearing site data.",
   updateLauncher: "One-click updates rely on the supervisor script to restart the application. Start with <code>start.sh</code> (Windows: <code>start.bat</code>). Running the binary directly does not restart it automatically after exit.",
   pagination: "{from}–{to} / {total} records",
+  browserEngine: "Select the engine for the <b>browser</b> MCP. <b>Patchright</b> (default) attaches the MCP to a stealth Chromium sidecar over CDP and is intended for bot-detection-heavy targets; its egress still goes through the recording proxy, so traffic capture keeps working. <b>Stock Chromium</b> launches Playwright's own browser. The change takes effect on the next MCP start.",
 };
 
 export const zh: Record<keyof typeof en, string> = {
@@ -179,4 +180,5 @@ export const zh: Record<keyof typeof en, string> = {
   sendPreference: "此偏好設定<b>僅儲存在此瀏覽器</b>中，不會與您的帳戶同步。更換瀏覽器或清除網站資料後，請重新設定。",
   updateLauncher: "一鍵更新需依賴 supervisor 腳本來重新啟動應用程式。請以 <code>start.sh</code>（Windows：<code>start.bat</code>）啟動。若直接執行二進位檔，結束後不會自動重新啟動。",
   pagination: "{from}–{to} / {total} 筆記錄",
+  browserEngine: "選擇 <b>browser</b> MCP 使用的瀏覽器引擎。<b>Patchright</b>（預設）會讓 MCP 透過 CDP 連接隱匿版 Chromium，適合機械人偵測嚴格的目標；對外流量仍經記錄 proxy，因此流量擷取不受影響。<b>標準 Chromium</b> 則由 Playwright 自行啟動瀏覽器。變更會在下一次 MCP 啟動時生效。",
 };

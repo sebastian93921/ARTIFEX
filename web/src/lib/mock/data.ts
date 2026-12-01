@@ -3578,6 +3578,7 @@ export const settings: Settings = {
   traffic_capture: true,
   agent_traffic_binding: false,
   llm_record: false,
+  browser_engine: "chromium",
   web_search_enabled: true,
   web_search_backend: "ddgs",
   brave_key_set: false,

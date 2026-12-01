@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -222,6 +223,7 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err)
 		return
 	}
+	s.removeConversationShots(c.ID)
 	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
@@ -240,6 +242,22 @@ func (s *Server) cancelConversation(id int64) {
 	s.chatMu.Unlock()
 	if cancel != nil {
 		cancel(agent.AbortChatStoppedByUser)
+	}
+}
+
+// removeConversationShots deletes the screenshots captured for a conversation's
+// chat session, leaving the rest of that session's workspace intact. Best-effort:
+// the conversation rows are already gone, so cleanup cannot fail the request.
+func (s *Server) removeConversationShots(id int64) {
+	if s.m.dir == "" {
+		return
+	}
+	sessionDir := filepath.Join(s.m.dir, "sessions", s.convBusyKey(id))
+	_ = os.RemoveAll(agent.ChatShotDir(s.m.dir, s.convBusyKey(id)))
+	// Shots captured before the browser-shots/ subdirectory sit beside the session files.
+	legacy, _ := filepath.Glob(filepath.Join(sessionDir, "browser-*.png"))
+	for _, path := range legacy {
+		_ = os.Remove(path)
 	}
 }
 
@@ -286,6 +304,7 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	deletedSet := make(map[int64]struct{}, len(deleted))
 	for _, id := range deleted {
 		deletedSet[id] = struct{}{}
+		s.removeConversationShots(id)
 	}
 	items := make([]conversationDeleteItem, 0, len(ids))
 	for _, id := range ids {

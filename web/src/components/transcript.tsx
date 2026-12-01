@@ -10,6 +10,7 @@ import {
   ChevronRight,
   CrosshairIcon,
   Flag,
+  Loader2Icon,
   MessageSquare,
   PaperclipIcon,
   ShieldAlertIcon,
@@ -25,7 +26,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ApprovalDetail } from "@/components/approval-records";
-import type { Activity, InterceptPending } from "@/lib/types";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import type { Activity, BrowserShot as BrowserShotData, InterceptPending } from "@/lib/types";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
 const workerColors = [
@@ -355,6 +357,73 @@ function InterceptCard({
   );
 }
 
+// browserShotUrls caches resolved thumbnail blobs so streaming re-renders of a
+// session don't refetch the same screenshot.
+const browserShotUrls = new Map<string, string>();
+
+// BrowserShot renders the page screenshot captured after a browser MCP call. The
+// thumbnail sits under the call so the result is visible without expanding it;
+// clicking opens the full-size page image.
+function BrowserShot({ shot }: { shot: BrowserShotData }) {
+  "use no memo";
+  const { t: swt } = useI18n();
+  const [src, setSrc] = React.useState<string | null>(() => browserShotUrls.get(shot.path) ?? null);
+  const [failed, setFailed] = React.useState(false);
+  const [open, setOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (src || failed) return;
+    let live = true;
+    api
+      .workspaceBlobUrl(shot.path)
+      .then((url: string) => {
+        if (!live) return;
+        browserShotUrls.set(shot.path, url);
+        setSrc(url);
+      })
+      .catch(() => {
+        if (live) setFailed(true); // archived or deleted shot → render nothing
+      });
+    return () => {
+      live = false;
+    };
+  }, [shot.path, src, failed]);
+  if (failed) return null;
+  return (
+    <div className="mb-1 ml-7 flex items-start gap-2">
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        disabled={!src}
+        title={swt("interface.m2889")}
+        aria-label={swt("interface.m2889")}
+        className="shrink-0 overflow-hidden rounded border bg-muted/40 transition-opacity hover:opacity-90 disabled:hover:opacity-100"
+      >
+        {src ? (
+          <img src={src} alt={shot.url || shot.path} className="h-20 w-auto max-w-[240px] object-contain" />
+        ) : (
+          <span className="flex h-20 w-32 items-center justify-center">
+            <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
+          </span>
+        )}
+      </button>
+      <div className="min-w-0 pt-0.5">
+        <div className="text-[10px] font-medium text-muted-foreground">{swt("interface.m2889")}</div>
+        {shot.url && (
+          <div className="max-w-[260px] truncate font-mono text-[10px] text-muted-foreground">{shot.url}</div>
+        )}
+      </div>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-5xl">
+          <DialogHeader>
+            <DialogTitle className="truncate">{shot.url || swt("interface.m2889")}</DialogTitle>
+          </DialogHeader>
+          {src && <img src={src} alt={shot.url || shot.path} className="max-h-[75vh] w-full object-contain" />}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
 // ToolBlock renders ONE tool call: the command and its result bound into a single
 // row (collapsed shows the command + a status/result preview; expand shows the
 // full input AND output together). Lazy-loads both details on expand.
@@ -394,6 +463,7 @@ function ToolBlock({
   const cmd = toolInputText(toolName, rawCmd);
   // Status only; the full result appears under expanded Output, not inline.
   const statusText = running ? swt("interface.m2404") : ok ? "✓" : swt("interface.m2405");
+  const shot = result?.metadata?.browser_shot ?? use?.metadata?.browser_shot;
 
   // key over the seqs we'd load; changes when the result (or command) arrives.
   const detailKey = `${use?.seq ?? ""}:${result?.seq ?? ""}`;
@@ -480,6 +550,7 @@ function ToolBlock({
         {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
         <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
       </button>
+      {shot && <BrowserShot shot={shot} />}
       {open && (
         <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
           {detail ?? swt("interface.m0260")}

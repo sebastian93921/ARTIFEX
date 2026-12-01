@@ -673,6 +673,7 @@ func init() {
 	RegisterZH("cleanup renamed vars: %w", "清理已改名變數失敗：%w")
 	RegisterZH("seed interactive_shell defaults: %w", "植入 interactive_shell 預設值失敗：%w")
 	RegisterZH("seed browser mcp: %w", "植入瀏覽器 mcp 失敗：%w")
+	RegisterZH("seed browser mcp visibility: %w", "植入瀏覽器 mcp 可見性失敗：%w")
 	RegisterZH("seed skill visibility: %w", "植入技能可見性失敗：%w")
 	RegisterZH("seed intercept rules: %w", "植入攔截規則失敗：%w")
 	RegisterZH("seed intercept rules v2: %w", "植入攔截規則 v2 失敗：%w")

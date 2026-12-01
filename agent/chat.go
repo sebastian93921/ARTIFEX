@@ -42,6 +42,12 @@ func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store
 	return &ChatAgent{prov: prov, model: model, workDir: workDir, tx: tx, window: window}
 }
 
+// ChatShotDir is the directory receiving one chat session's browser screenshots.
+// Conversation deletion removes exactly this directory.
+func ChatShotDir(workDir, sessionID string) string {
+	return filepath.Join(workDir, "sessions", sessionID, "browser-shots")
+}
+
 // SetNonStreaming wires a resolver deciding whether chat runs use the
 // non-streaming model path (true = non-streaming). nil/unset = streaming.
 func (c *ChatAgent) SetNonStreaming(fn func() bool) { c.nonStreamingFn = fn }
@@ -114,6 +120,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// Isolates file writes across conversations, mirroring how workers use i<intentID>/.
 	sessionWorkDir := filepath.Join(c.workDir, "sessions", sessionID)
 	_ = os.MkdirAll(sessionWorkDir, 0o755)
+	ctx = WithBrowserShots(ctx, c.workDir, ChatShotDir(c.workDir, sessionID))
 	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
 
 	// Pure assistant: DefaultTools as the base; AugmentTools layers in the key's

@@ -445,6 +445,17 @@ export const api = {
     if (!r.ok) throw new Error(swt("interface.m2415", { p0: r.status }));
     return r.json() as Promise<{ uploaded: number }>;
   },
+  // workspaceBlobUrl resolves an inline workspace image to a blob URL; callers
+  // cache and revoke it.
+  workspaceBlobUrl: async (path: string) => {
+    if (MOCK) throw new Error(swt("interface.m2416", { p0: path }));
+    const token = getToken();
+    const r = await fetch(`/api/workspace/download?inline=1&path=${encodeURIComponent(path)}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!r.ok) throw new Error(swt("interface.m2417", { p0: r.status }));
+    return URL.createObjectURL(await r.blob());
+  },
   workspaceDownload: async (path: string) => {
     let blob: Blob;
     if (MOCK) {

@@ -25,6 +25,17 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 #### Added
 - Added resume for terminal timeout/failed tasks (`POST /api/tasks/{id}/resume` and a row action on the tasks page). Unfinished running intents return to open, completed facts/findings/evidence are preserved, and a fresh timeout budget is stamped for both timeout and failed runs. Cancelled, archived and non-terminal tasks are rejected; repeated resumes conflict cleanly.
 
+### Browser engine and browser MCP
+#### Added
+- Added a user-selectable browser engine for the existing Playwright browser MCP (System settings → Browser engine, en/zh-HK): stock Chromium, or patchright, a stealth anti-detect Chromium for bot-detection-heavy targets. patchright needs no vendor license key.
+- The patchright engine runs as a CDP sidecar: the browser MCP attaches with `--cdp-endpoint` and `--ignore-https-errors`, and the sidecar owns egress through the recording proxy so traffic capture keeps working.
+- Manager-owned sidecar lifecycle: on-demand start on MCP connect, crash watcher, failure cooldown, and a clean stop on engine switch. Startup errors propagate to MCP connect instead of spawning an MCP that cannot attach.
+- The browser MCP is enabled by default with visibility for worker, planner, main agent and penetration testing, and is delete-protected (disable only) in the API and settings UI.
+- After every browser MCP tool call (direct or deferred via ExecuteExtraTool), the active page is captured over CDP into `tasks/<id>/i<n>/browser-*.png`, attached as `Activity.metadata.browser_shot` and rendered as a thumbnail with a full view in the worker execution session. Capture is best-effort and never fails the run; screenshots are removed with the task's retention archive/delete and `delete_files` lifecycle.
+
+#### Known limits
+- The stealth engine does not bypass strict Cloudflare managed challenges from a datacenter IP: on nowsecure.nl, curl returned 403 and the patchright browser returned 403 with the challenge page after 25s. It is intended for session-cookie flows, JS-heavy pages and evidence capture, not as a universal bot-detection bypass.
+
 ### Skills
 #### Added
 - Added the ct-subs skill: certificate-transparency subdomain enumeration using certspotter with crt.sh fallback and backoff.
