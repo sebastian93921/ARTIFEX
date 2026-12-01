@@ -107,7 +107,7 @@ Up/Down/Home/End; the horizontal agent tablist uses Left/Right.
 Every screenshot is captioned fictional demo data. The owner-workflow paragraph
 is deidentified orchestration evidence only — no targets, findings, messages,
 model usage or credentials. Claims trace to README, the adapter README,
-PROVENANCE, VERIFICATION and the v0.1.0 changelog. ARTIFEX is a derivative of
+VERIFICATION and the v0.1.0 changelog. ARTIFEX is a derivative of
 ARTIFEX under AGPL-3.0; usage is restricted to locally isolated research.
 
 ## Verification performed (build-time, non-browser)

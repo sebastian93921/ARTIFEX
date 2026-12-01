@@ -579,23 +579,6 @@ own.
 
 ---
 
-## Provenance
-
-ARTIFEX is [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX), rebranded as ARTIFEX in this tree (an intermediate ScopeWeaver rebrand was reverted
-before this rename); the tree has since diverged substantially from upstream. The Go module
-(`github.com/sebastian93921/artifex`), the build source path (`./cmd/artifex`), the `ARTIFEX_*` config/env
-keys, and the `artifex` database defaults are original. The executable is `artifex`; release archives
-follow `artifex-<version>-<os>-<arch>.zip`. An intermediate Korean localization was removed; the interface ships in
-English and Traditional Chinese, and unsupported `ARTIFEX_LANGUAGE` / `?lang` values negotiate back
-to the server default. See [docs/PROVENANCE.md](docs/PROVENANCE.md).
-
-### Screenshots
-
-The captures shown in this README were taken from this fork's English build; `wx.png` remains the
-upstream project's WeChat QR code, kept as an upstream asset.
-
----
-
 ## Credits
 
 - **Upstream**: [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) — the original project. The

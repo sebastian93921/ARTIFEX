@@ -456,16 +456,6 @@ flowchart TB
 
 ---
 
-## 出處
-
-ARTIFEX 基於 [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX)，並已在本樹中更名為 ARTIFEX（中間曾有一個 ScopeWeaver 更名，已在此更名前回退）；本樹此後已與上游大幅分岔。Go module（`github.com/sebastian93921/artifex`）、構建源路徑（`./cmd/artifex`）、`ARTIFEX_*` 配置/環境變量鍵與 `artifex` 數據庫默認值均保持原樣。可執行文件名為 `artifex`；發佈壓縮包遵循 `artifex-<version>-<os>-<arch>.zip` 命名。曾有一箇中間版本的韓文本地化，現已移除；界面語言為英文與繁體中文，不受支持的 `ARTIFEX_LANGUAGE` / `?lang` 取值會回退到伺服器預設。參見 [docs/PROVENANCE.md](docs/PROVENANCE.md)。
-
-### 截圖
-
-本 README 展示的截圖取自本分支的英文版構建；`screenshots/wx.png` 仍是上游項目的微信公眾號二維碼，作為上游資產保留。
-
----
-
 ## 致謝
 
 - **上游**：[Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) —— 原始項目。代碼與架構出自其作者，在此致謝。
