@@ -134,7 +134,8 @@ password).
 git clone https://github.com/sebastian93921/ARTIFEX.git
 cd artifex
 cp .env.example .env          # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
-docker compose up -d --build  # builds the artifex image locally + postgres
+docker build --network=host -t artifex:local .   # host network: BuildKit's bridge can time out on proxy.golang.org/npm via VPN
+docker compose up -d          # starts the app + postgres
 # → http://localhost:8787
 ```
 

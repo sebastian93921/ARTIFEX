@@ -106,7 +106,8 @@ cd artifex
 git clone https://github.com/sebastian93921/ARTIFEX.git
 cd artifex
 cp .env.example .env          # 設置 POSTGRES_PASSWORD，可選 ANTHROPIC_API_KEY
-docker compose up -d --build  # 本地構建 artifex 鏡像 + postgres
+docker build --network=host -t artifex:local .   # 用 host network：主機經 VPN 時 BuildKit bridge 可能 TLS timeout
+docker compose up -d          # 啟動應用 + postgres
 # → http://localhost:8787
 ```
 

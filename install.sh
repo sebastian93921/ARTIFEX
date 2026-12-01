@@ -54,7 +54,9 @@ install_docker(){
     info "$(msg 'Reusing existing .env' '기존 .env를 그대로 사용합니다')"
   fi
   info "$(msg 'Building ARTIFEX from this checkout…' '현재 소스로 ARTIFEX를 빌드합니다…')"
-  docker compose build artifex
+  # BuildKit's default bridge can time out on proxy.golang.org / npm through a
+  # VPN or tunnel; build on the host network like the runtime.
+  docker build --network=host -t artifex:local .
   docker compose up -d
   ok "$(msg 'Started → http://localhost:8787' '시작 완료 → http://localhost:8787')"
   info "$(msg 'View logs: docker compose logs -f artifex' '로그 보기: docker compose logs -f artifex')"
