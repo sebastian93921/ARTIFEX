@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CloakBrowser CDP sidecar.
+"""Patchright CDP sidecar.
 
 Launches stealth Chromium with a loopback CDP endpoint so the browser MCP can
 attach with --cdp-endpoint. Relaunches the browser if it disconnects or crashes.
@@ -30,7 +30,7 @@ def cdp_ready(port: int) -> bool:
 
 
 def launch_kwargs(port: int, proxy: str, headed: bool) -> dict:
-    """Options for cloakbrowser.launch().
+    """Options for patchright's chromium.launch().
 
     --ignore-certificate-errors is a Chromium switch, not a launch option: the
     MCP reuses the sidecar's default CDP context, where --ignore-https-errors
@@ -45,13 +45,13 @@ def launch_kwargs(port: int, proxy: str, headed: bool) -> dict:
 
 def validate_launch_kwargs(options: dict) -> None:
     """Fail fast when Playwright's BrowserType.launch would reject an option."""
-    from playwright.sync_api import BrowserType
+    from patchright.sync_api import BrowserType
 
     inspect.signature(BrowserType.launch).bind(None, **options)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CloakBrowser CDP sidecar")
+    parser = argparse.ArgumentParser(description="Patchright CDP sidecar")
     parser.add_argument("--port", type=int, default=9222)
     parser.add_argument("--proxy", default=os.environ.get("ARTIFEX_PROXY_URL", "http://127.0.0.1:8788"),
                         help="egress proxy URL (default: the capture proxy)")
@@ -63,15 +63,11 @@ def main() -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    if not os.environ.get("CLOAKBROWSER_LICENSE_KEY") and os.environ.get("CLOAKBROWSER_KEY"):
-        os.environ["CLOAKBROWSER_LICENSE_KEY"] = os.environ["CLOAKBROWSER_KEY"]
-
     try:
-        import cloakbrowser
+        from patchright.sync_api import sync_playwright
     except ImportError as exc:
-        LOG.error("cloakbrowser is not installed (pip install cloakbrowser): %s", exc)
+        LOG.error("patchright is not installed (pip install patchright): %s", exc)
         return 2
-    license_error = getattr(cloakbrowser, "CloakBrowserLicenseError", ())
 
     options = launch_kwargs(args.port, proxy, args.headed)
     try:
@@ -94,24 +90,28 @@ def main() -> int:
     signal.signal(signal.SIGINT, _halt)
 
     while not stop.is_set():
+        pw = None
         browser = None
         try:
-            browser = cloakbrowser.launch(**options)
+            pw = sync_playwright().start()
+            browser = pw.chromium.launch(**options)
+            logging.getLogger("patchright").setLevel(logging.WARNING)
             LOG.info("CDP ready on http://127.0.0.1:%d (proxy=%s)", args.port, proxy or "direct")
             while not stop.is_set() and browser.is_connected():
                 time.sleep(0.5)
             if not stop.is_set():
                 LOG.warning("browser disconnected; relaunching")
-        except license_error as exc:  # noqa: BLE001 - surfaced as an actionable startup error
-            LOG.error("license rejected: %s", exc)
-            LOG.error("set CLOAKBROWSER_KEY (or CLOAKBROWSER_LICENSE_KEY) to a valid CloakBrowser license")
-            return 2
         except Exception as exc:  # noqa: BLE001 - the loop must survive any launch failure
             LOG.error("launch failed: %s", exc)
         finally:
             if browser is not None:
                 try:
                     browser.close()
+                except Exception:
+                    pass
+            if pw is not None:
+                try:
+                    pw.stop()
                 except Exception:
                     pass
         if not stop.is_set():

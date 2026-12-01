@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke test for the CloakBrowser engine: start it, attach over CDP, print a title."""
+"""Smoke test for the Patchright engine: start it, attach over CDP, print a title."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def wait_cdp(port: int, timeout: float) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CloakBrowser engine smoke test")
+    parser = argparse.ArgumentParser(description="Patchright engine smoke test")
     parser.add_argument("--port", type=int, default=9222)
     parser.add_argument("--proxy", default=os.environ.get("ARTIFEX_PROXY_URL", ""))
     parser.add_argument("--url", default="https://example.com")
