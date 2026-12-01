@@ -399,6 +399,7 @@ export default function MCPPage() {
                     size="icon"
                     variant="outline"
                     aria-label={swt("interface.m0101")}
+                    disabled={s.name === "browser"}
                     onClick={() => removeServer(s)}
                   >
                     <Trash2Icon className="text-destructive" />

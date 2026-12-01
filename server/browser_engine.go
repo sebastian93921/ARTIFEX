@@ -36,10 +36,12 @@ const (
 var browserEngineEnsure = func() error { return nil }
 
 // normalizeBrowserEngine validates a browser_engine setting value. Empty selects
-// stock Chromium; every other value must name a supported engine.
+// patchright (the stealth default); every other value must name a supported engine.
 func normalizeBrowserEngine(v string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", browserEngineChromium:
+	case "":
+		return browserEngineCloak, nil
+	case browserEngineChromium:
 		return browserEngineChromium, nil
 	case browserEngineCloak:
 		return browserEngineCloak, nil

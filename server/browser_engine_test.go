@@ -16,7 +16,7 @@ func TestBrowserEngineNormalize(t *testing.T) {
 		want  string
 		fails bool
 	}{
-		{in: "", want: browserEngineChromium},
+		{in: "", want: browserEngineCloak},
 		{in: "chromium", want: browserEngineChromium},
 		{in: " CHROMIUM ", want: browserEngineChromium},
 		{in: "cloakbrowser", want: browserEngineCloak},
