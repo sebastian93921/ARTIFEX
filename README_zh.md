@@ -140,7 +140,7 @@ cp config.example.json config.json   # 填好數據庫連接
 ./start.sh                            # → http://localhost:8787
 ```
 
-> 請用 `start.sh` / `start.bat` 啓動，而不是直接運行 `./artifex`。它是個守護腳本：程序退出後按退出碼決定是否重新拉起，[應用內一鍵更新](#方式一應用內一鍵更新推薦)也依賴它完成換裝。直接運行 `./artifex` 時，更新完成後不會被重新拉起。
+> 請用 `start.sh` / `start.bat` 啓動，而不是直接運行 `./artifex`。它是個守護腳本：程序退出後按退出碼決定是否重新拉起；直接運行 `./artifex` 時，崩潰後不會被重新拉起。
 > 後台常駐：`nohup ./start.sh >artifex.log 2>&1 &`。
 
 ### 方式四：從源碼編譯單二進制
@@ -180,32 +180,7 @@ ARTIFEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 
 > 升級只換程序、不動數據：Postgres 數據卷 `pgdata`、`./data`（jwt.key / SQLite 等）與 `./skills` 都會保留。**數據庫遷移自動執行**——`artifex` 每次啓動都會冪等地重跑 `schema.sql`（包括 `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`），即「重啓即遷移」。升級前仍請備份 `./data` 與數據庫。
 
-### 方式一：應用內一鍵更新（推薦）
-
-在**系統配置**頁（側邊欄「系統配置」→ `/system/settings`）的**版本與更新**卡片中，無需登錄服務器即可檢查並安裝新版本。
-
-點擊「更新」後：下載當前平台的發佈包 → 與 Release 的 `SHA256SUMS` 比對校驗 → 用 `-h` 對新二進制做冒煙測試 → 暫存為 `artifex.new` → 程序退出，由 `start.sh` / `start.bat` 重新拉起並完成換裝。頁面會等待新版本上線後自動刷新。
-
-- **更新失敗不會留下壞程序**：校驗或冒煙測試不通過時，丟棄暫存文件，當前版本繼續運行。若換入的新版連續 3 次啓動失敗，會自動回滾到 `artifex.old`（失敗版本保留為 `artifex.failed` 供排查）。
-- **隨時可回滾**：上一版本保留為 `artifex.old`，卡片上提供「回滾到上一版本」按鈕。注意數據庫結構不會回滾。
-- **更新會中斷正在運行的任務**——更新即重啓，請在空閒時進行。
-- **開發構建不提供更新**：版本號為 `dev` 或帶後綴的 `git describe` 字符串時禁用更新，避免正式版覆蓋本地構建的調試二進制。
-- **Docker 下只換程序、不換鏡像**：鏡像內的 playwright / nmap 等工具鏈不會隨之升級，且用 `docker compose up -d` 重建容器後會退回鏡像內置的版本。要連鏡像一起升級，請使用 `docker compose pull artifex && docker compose up -d artifex`（在已有已發佈鏡像時使用；否則使用 `docker compose up -d --build artifex`）。
-- 訪問 GitHub 需要代理時，在同一頁面配置**全局代理**即可，更新鏈路會使用它。更新只從 GitHub 域名下載並強制 HTTPS。
-
-### 方式二：一鍵更新腳本
-
-```bash
-cd artifex
-./update.sh
-```
-
-腳本可先執行 `git pull`，然後讓你選擇 **① Docker 更新** 或 **② 本地編譯更新**（與 `install.sh` 對應）：
-
-- **① Docker**：用 `docker compose build artifex` 重建當前檢出的源碼，再用 `docker compose up -d artifex` 重建服務。
-- **② 本地**：重建前端靜態產物 → 重新編譯 `./artifex`（重啓進程後生效）。
-
-### 方式三：Docker Compose（手動）
+### 方式一：Docker Compose（手動）
 
 ```bash
 cd artifex
@@ -217,7 +192,7 @@ docker image prune -f          # 清理舊鏡像（可選）
 
 > 一旦有了已發佈的鏡像且 compose 顯式選用它，請將構建步驟替換為 `docker compose pull artifex && docker compose up -d artifex`。
 
-### 方式四：預編譯二進制（Releases）
+### 方式二：預編譯二進制（Releases）
 
 下載新的 `artifex-<version>-<os>-<arch>.zip`，停掉舊進程，覆蓋 `artifex` 與 `skills/`（保留你的 `config.json` 與 `data/`），然後重啓：
 
@@ -226,7 +201,7 @@ cp -r <解壓目錄>/skills ./ && cp <解壓目錄>/artifex ./
 ./start.sh
 ```
 
-### 方式五：從源碼編譯
+### 方式三：從源碼編譯
 
 ```bash
 git pull

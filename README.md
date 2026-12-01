@@ -177,9 +177,8 @@ cp config.example.json config.json   # fill in the database connection
 ```
 
 > Start with `start.sh` / `start.bat`, not `./artifex` directly. It is a supervisor: after the
-> program exits it decides, from the exit code, whether to relaunch, and the
-> [in-app one-click update](#option-1-in-app-one-click-update-recommended) relies on it to swap in
-> the new build. Running `./artifex` directly means an update will not be relaunched.
+> program exits it decides, from the exit code, whether to relaunch. Running `./artifex` directly
+> means a crash will not be relaunched.
 > To run in the background: `nohup ./start.sh >artifex.log 2>&1 &`.
 
 ### Option 4: build a single binary from source
@@ -226,49 +225,7 @@ ARTIFEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 > `CREATE INDEX IF NOT EXISTS`), so "restart is migrate." Still, back up `./data` and the database
 > before upgrading.
 
-### Option 1: in-app one-click update (recommended)
-
-On the **System configuration** page (sidebar "System configuration" → `/system/settings`), the
-**Version and updates** card checks for and installs new versions without logging into the server.
-
-After you click "Update": it downloads the release for your platform → checks it against the
-release's `SHA256SUMS` → smoke-tests the new binary with `-h` → stages it as `artifex.new` →
-the program exits and `start.sh` / `start.bat` relaunches it to finish the swap. The page waits for
-the new version to come up and refreshes.
-
-- **A failed update leaves no broken program**: if verification or the smoke test fails, the staged
-  file is discarded and the current version keeps running. If a swapped-in version fails to start
-  three times in a row, it rolls back to `artifex.old` automatically (the failed one is kept as
-  `artifex.failed` for inspection).
-- **Roll back anytime**: the previous version is kept as `artifex.old`, and the card has a
-  "Roll back to previous version" button. Note that the database schema does not roll back.
-- **Updating interrupts running tasks** — an update is a restart, so do it when idle.
-- **Development builds get no updates**: this is disabled when the version is `dev` or a
-  `git describe` string with a suffix, so a release does not overwrite a locally built debug binary.
-- **Under Docker, only the program changes, not the image**: the playwright / nmap toolchains in the
-  image do not upgrade along with it, and rebuilding the container with `docker compose up -d` reverts
-  to the versions baked into the image. To upgrade the image too, use
-  `docker compose pull artifex && docker compose up -d artifex` (once a published image exists;
-  otherwise `docker compose up -d --build artifex`).
-- If reaching GitHub needs a proxy, configure the **global proxy** on the same page and the update
-  path uses it. Updates download only from GitHub domains and force HTTPS.
-
-### Option 2: one-click update script
-
-```bash
-cd artifex
-./update.sh
-```
-
-The script optionally runs `git pull` first, then lets you choose **① Docker update** or
-**② local build update** (matching `install.sh`):
-
-- **① Docker**: rebuild the current checkout with `docker compose build artifex`, then
-  recreate the service with `docker compose up -d artifex`.
-- **② Local**: rebuild the frontend static output → recompile `./artifex` (restart the process
-  to apply).
-
-### Option 3: Docker Compose (manual)
+### Option 1: Docker Compose (manual)
 
 ```bash
 cd artifex
@@ -281,7 +238,7 @@ docker image prune -f          # clean up old images (optional)
 > Once a published image exists and compose explicitly selects it, replace the build step with
 > `docker compose pull artifex && docker compose up -d artifex`.
 
-### Option 4: prebuilt binary (Releases)
+### Option 2: prebuilt binary (Releases)
 
 Download the new `artifex-<version>-<os>-<arch>.zip`, stop the old process,
 overwrite `artifex` and `skills/` (keep your `config.json` and `data/`), and restart:
@@ -291,7 +248,7 @@ cp -r <unpacked>/skills ./ && cp <unpacked>/artifex ./
 ./start.sh
 ```
 
-### Option 5: build from source
+### Option 3: build from source
 
 ```bash
 git pull
