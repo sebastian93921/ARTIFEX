@@ -276,6 +276,17 @@ WHERE a.key IN ('worker','planner','mainagent','pentest') AND m.name='browser'
 ON CONFLICT DO NOTHING`); err != nil {
 		return locale.Errorf("seed browser mcp visibility: %w", err)
 	}
+	// The insert above is a no-op on databases that already have a browser row,
+	// including installations seeded before the browser MCP became default-on:
+	// those keep enabled=false and agents never see the browser tools. Enable it
+	// once, guarded by a settings flag so a later user opt-out is respected. New
+	// installs already get enabled=true from the insert.
+	if v, _, _ := d.GetSetting("browser_mcp_default_v1"); v != "true" {
+		if _, err := d.Exec(`UPDATE mcp_servers SET enabled=true WHERE name='browser' AND enabled=false`); err != nil {
+			return locale.Errorf("enable default browser mcp: %w", err)
+		}
+		_ = d.SetSetting("browser_mcp_default_v1", "true")
+	}
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
 	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init
 	// also gets it. schema.sql is Exec'd on every startup, so it stays idempotent.

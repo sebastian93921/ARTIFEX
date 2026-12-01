@@ -36,6 +36,9 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 #### Known limits
 - The stealth engine does not bypass strict Cloudflare managed challenges from a datacenter IP: on nowsecure.nl, curl returned 403 and the patchright browser returned 403 with the challenge page after 25s. It is intended for session-cookie flows, JS-heavy pages and evidence capture, not as a universal bot-detection bypass.
 
+#### Fixed
+- Existing databases that already had a `browser` MCP row kept it disabled after the seed became default-on, because the insert is `ON CONFLICT DO NOTHING`. A one-time `browser_mcp_default_v1` migration now enables the built-in server on the first start after upgrade; a later user opt-out is preserved because the migration runs once.
+
 ### Skills
 #### Added
 - Added the ct-subs skill: certificate-transparency subdomain enumeration using certspotter with crt.sh fallback and backoff.
