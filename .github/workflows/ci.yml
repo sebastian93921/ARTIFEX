@@ -111,6 +111,7 @@ jobs:
             createdb "$database"
             ARTIFEX_PG_DSN="postgres://${PGUSER}:${PGPASSWORD}@localhost:5432/${database}?sslmode=disable" "$RUNNER_TEMP/init-test-db"
             if ! ARTIFEX_PG_DSN="postgres://${PGUSER}:${PGPASSWORD}@localhost:5432/${database}?sslmode=disable" go test -p 1 "$package" -count=1; then
+              echo "::error::Go tests failed in $package"
               status=1
             fi
             dropdb --force "$database"
