@@ -934,6 +934,8 @@ export interface Settings {
   traffic_capture: boolean;
   agent_traffic_binding: boolean; // Automatic Agent traffic-evidence binding, off by default; manual binding is unaffected.
   llm_record: boolean; // LLM recording switch, off by default; disabled means no calls recorded.
+  // Browser MCP engine: "chromium" (default) or "cloakbrowser" (stealth sidecar over CDP).
+  browser_engine: string;
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
   web_search_enabled: boolean;

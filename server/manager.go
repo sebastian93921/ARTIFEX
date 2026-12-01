@@ -247,6 +247,8 @@ type Manager struct {
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
 	globalProxy string
+	// engine is the optional CloakBrowser sidecar (nil in bare test managers).
+	engine *browserEngine
 }
 
 // Settings keys the UI toggles at runtime.
@@ -262,9 +264,12 @@ const (
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
 	settingGlobalProxy = "global_proxy"
-	settingWorkers     = "workers"
-	settingSlotLease   = "slot_lease"
-	settingLLMRecord   = "llm_record"
+	// settingBrowserEngine selects the browser MCP's engine: chromium (stock) or
+	// cloakbrowser (stealth sidecar over CDP).
+	settingBrowserEngine = "browser_engine"
+	settingWorkers       = "workers"
+	settingSlotLease     = "slot_lease"
+	settingLLMRecord     = "llm_record"
 	// LLM failover is disabled by default. When enabled, agents using the globally active profile
 	// switch to the next profile on insufficient balance, invalid keys, rate limits, or service failures.
 	// settingLLMPoolBindFallback matters only with failover enabled. By default, an explicit agent/task
@@ -416,7 +421,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err := pg.EnsureLLMUsageTable(); err != nil {
 		log.Printf("[llmusage] create table: %v", err)
 	}
-	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
+	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg), engine: newBrowserEngine()}
+	browserEngineEnsure = m.EnsureBrowserEngine
 	if proxyAddr != "" {
 		var tr *traffic.Traffic
 		// Traffic recovery precedes Server construction. It must join the same
@@ -500,6 +506,14 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
 	m.syncBrowserMCPProxy()
+	// Keep the stealth sidecar warm when that engine is selected; a chromium
+	// selection makes both calls cheap no-ops.
+	go m.watchBrowserEngine()
+	go func() {
+		if err := m.EnsureBrowserEngine(); err != nil {
+			log.Printf(locale.Text(locale.ServerDefault(), "[browser-engine] Start failed: %v"), err)
+		}
+	}()
 	return m, nil
 }
 
@@ -689,11 +703,13 @@ func (m *Manager) SetWebSearch(on bool, backend string, braveKey, tavilyKey, pro
 // in sync with the traffic-capture toggle.
 const browserMCPName = "browser"
 
-// syncBrowserMCPProxy reconciles the seeded browser MCP's proxy args + CA env with
-// the current traffic-capture state: capture on → route Playwright through the
+// syncBrowserMCPProxy reconciles the seeded browser MCP with the current traffic
+// capture and browser-engine state: chromium → route Playwright through the
 // recording proxy (--proxy-server) and trust its MITM CA (NODE_EXTRA_CA_CERTS);
-// capture off → strip both. Idempotent, and a no-op if the user deleted/renamed the
-// MCP. Must be called WITHOUT m.mu held (ProxyAddr/ProxyCACert take the lock).
+// cloakbrowser → attach to the sidecar's CDP endpoint and ignore HTTPS errors
+// there, leaving egress to the sidecar. Idempotent, and a no-op if the user
+// deleted/renamed the MCP. Must be called WITHOUT m.mu held (ProxyAddr/
+// ProxyCACert take the lock).
 func (m *Manager) syncBrowserMCPProxy() {
 	servers, err := m.pg.ListMCP()
 	if err != nil {
@@ -711,17 +727,18 @@ func (m *Manager) syncBrowserMCPProxy() {
 		return // user removed/renamed it — leave it alone
 	}
 
-	proxy := m.ProxyAddr()  // "" when capture off
-	cert := m.ProxyCACert() // "" when capture off
+	engine := m.BrowserEngine()
+	proxy, cert := "", ""
+	if engine != browserEngineCloak {
+		proxy = m.ProxyAddr()  // "" when capture off
+		cert = m.ProxyCACert() // "" when capture off
+	}
 
-	args := stripProxyArgs(decodeStrSlice(srv.Args))
+	args := browserMCPLaunchArgs(decodeStrSlice(srv.Args), engine, proxy)
 	env := decodeStrMap(srv.Env)
 	delete(env, "NODE_EXTRA_CA_CERTS")
-	if proxy != "" {
-		args = append(args, "--proxy-server", proxy)
-		if cert != "" {
-			env["NODE_EXTRA_CA_CERTS"] = cert
-		}
+	if cert != "" {
+		env["NODE_EXTRA_CA_CERTS"] = cert
 	}
 	srv.Args = encodeJSON(args)
 	srv.Env = encodeJSON(env)
@@ -729,7 +746,9 @@ func (m *Manager) syncBrowserMCPProxy() {
 		log.Printf(locale.Text(locale.ServerDefault(), "[mcp] Browser proxy sync failed: %v"), err)
 		return
 	}
-	if proxy != "" {
+	if engine == browserEngineCloak {
+		log.Printf(locale.Text(locale.ServerDefault(), "[mcp] Browser MCP uses the CloakBrowser engine at %s"), browserCDPEndpoint)
+	} else if proxy != "" {
 		log.Printf(locale.Text(locale.ServerDefault(), "[mcp] Browser MCP uses capture proxy %s (CA %s)"), proxy, cert)
 	} else {
 		log.Print(locale.Text(locale.ServerDefault(), "[mcp] Browser MCP capture proxy configuration removed"))
@@ -858,6 +877,7 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 }
 
 func (m *Manager) Close() error {
+	m.shutdownBrowserEngine()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {
