@@ -340,7 +340,7 @@ export default function SystemSettingsPage() {
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
             <Label htmlFor="browser-engine" className="text-sm font-normal text-muted-foreground">
-              {browserEngine === "cloakbrowser" ? swt("interface.m2887") : swt("interface.m2886")}
+              {browserEngine === "patchright" ? swt("interface.m2887") : swt("interface.m2886")}
             </Label>
             <Select value={browserEngine} disabled={!loaded || saving} onValueChange={saveBrowserEngine}>
               <SelectTrigger id="browser-engine" className="w-48 shrink-0">
@@ -348,7 +348,7 @@ export default function SystemSettingsPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="chromium">{swt("interface.m2886")}</SelectItem>
-                <SelectItem value="cloakbrowser">{swt("interface.m2887")}</SelectItem>
+                <SelectItem value="patchright">{swt("interface.m2887")}</SelectItem>
               </SelectContent>
             </Select>
           </CardContent>

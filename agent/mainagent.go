@@ -117,6 +117,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	defer cleanup()
 	// Create this task's working directory: <workDir>/tasks/<taskID>.
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
+	ctx = WithBrowserShots(ctx, m.workDir, mainDir)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
 	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir, locale.FromContext(ctx)), def)
 	opts := agentcore.Options{

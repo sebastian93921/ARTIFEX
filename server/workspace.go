@@ -221,8 +221,10 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := filepath.Base(abs)
-	// RFC 5987 filename* keeps non-ASCII names intact; plain filename is the fallback.
-	w.Header().Set("Content-Disposition", "attachment; filename=\""+sanitizeFilename(name)+"\"; filename*=UTF-8''"+url.PathEscape(name))
+	if r.URL.Query().Get("inline") == "" {
+		// RFC 5987 filename* keeps non-ASCII names intact; plain filename is the fallback.
+		w.Header().Set("Content-Disposition", "attachment; filename=\""+sanitizeFilename(name)+"\"; filename*=UTF-8''"+url.PathEscape(name))
+	}
 	http.ServeFile(w, r, abs)
 }
 

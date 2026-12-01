@@ -48,6 +48,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		}
 	}
 	toolNames := map[string]string{} // tool_use id -> name, to label results
+	// deferredTools maps an ExecuteExtraTool call to the real deferred tool it runs,
+	// so a browser MCP call keeps its identity (and screenshot) through the wrapper.
+	deferredTools := map[string]string{}
 
 	var tbuf strings.Builder
 	var tkind string
@@ -96,6 +99,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			}
 			flush()
 			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
+			if inner := deferredBrowserTool(ev.ToolUse.Name, ev.ToolUse.Input); inner != "" {
+				deferredTools[ev.ToolUse.ID] = inner
+			}
 			in := string(ev.ToolUse.Input)
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
@@ -109,8 +115,19 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			out := blocksText(ev.ToolResult.Content)
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
-			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
-				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out})
+			tool := toolNames[ev.ToolResult.ToolUseID]
+			r := db.Activity{Kind: "tool_result", Tool: tool, ToolUseID: ev.ToolResult.ToolUseID,
+				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out}
+			shotTool := tool
+			if inner := deferredTools[ev.ToolResult.ToolUseID]; inner != "" {
+				shotTool = inner
+			}
+			if browserShotResult(r, shotTool) {
+				if cfg, ok := browserShotsFrom(ctx); ok {
+					r = attachBrowserShot(cfg, r, shotTool)
+				}
+			}
+			rec(r)
 		case harness.KindText:
 			addDelta("text", ev.Text)
 		case harness.KindThinking:

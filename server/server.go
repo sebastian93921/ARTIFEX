@@ -3398,7 +3398,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
 		"web_search_proxy":         proxy,                       // Independent HTTP/HTTPS/SOCKS5 egress proxy; empty means direct.
 		"global_proxy":             s.m.GlobalProxy(),           // Global HTTP/HTTPS/SOCKS5 egress proxy for all target traffic; empty means direct.
-		"browser_engine":           s.m.BrowserEngine(),         // Browser MCP engine: "chromium" (default) or "cloakbrowser".
+		"browser_engine":           s.m.BrowserEngine(),         // Browser MCP engine: "patchright" (default) or "chromium".
 		"python_interpreter":       strings.TrimSpace(pyStored), // User/automatically configured value; empty uses runtime detection.
 		"workers":                  s.m.Workers(),               // Concurrent worker agents, default 3; applies to subsequently started tasks.
 		"task_concurrency_enabled": concOn,                      // Task concurrency-limit switch, disabled by default.
@@ -3474,7 +3474,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TavilyKey        *string `json:"tavily_search_api_key"`
 		WebSearchProxy   *string `json:"web_search_proxy"`   // Independent HTTP/HTTPS/SOCKS5 proxy; null preserves it and empty clears it.
 		GlobalProxy      *string `json:"global_proxy"`       // Global HTTP/HTTPS/SOCKS5 proxy; null preserves it and empty selects direct connections.
-		BrowserEngine    *string `json:"browser_engine"`     // Browser MCP engine: chromium (default) or cloakbrowser; rebuild re-spawns the MCP.
+		BrowserEngine    *string `json:"browser_engine"`     // Browser MCP engine: patchright (default) or chromium; rebuild re-spawns the MCP.
 		PythonInterp     *string `json:"python_interpreter"` // Python interpreter path for custom script tools.
 		Workers          *int    `json:"workers"`            // Positive concurrent-worker count; applies to subsequently started tasks.
 		// Task concurrency caps running tasks. Disabled means unlimited; enabled queues overflow and admits it when slots open.

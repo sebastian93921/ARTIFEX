@@ -2886,8 +2886,9 @@ export const en = {
   "m2884": "Resume failed: {p0}",
   "m2885": "Browser engine",
   "m2886": "Stock Chromium",
-  "m2887": "CloakBrowser (stealth)",
-  "m2888": "Browser engine saved"
+  "m2887": "Patchright (stealth)",
+  "m2888": "Browser engine saved",
+  "m2889": "Screenshot"
 };
 
 // Traditional Chinese catalog. Same keys as en; missing keys fall back to en at flatten time.
@@ -5778,6 +5779,7 @@ export const zh: Record<keyof typeof en, string> = {
   "m2884": "恢復失敗：{p0}",
   "m2885": "瀏覽器引擎",
   "m2886": "標準 Chromium",
-  "m2887": "CloakBrowser（隱匿）",
-  "m2888": "瀏覽器引擎已儲存"
+  "m2887": "Patchright（隱匿）",
+  "m2888": "瀏覽器引擎已儲存",
+  "m2889": "截圖"
 };
