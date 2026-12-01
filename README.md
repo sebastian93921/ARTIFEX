@@ -10,11 +10,6 @@ An LLM multi-agent autonomous penetration-testing system (Go backend + Next.js f
 
 ---
 
-> **About this project.** ARTIFEX is an LLM multi-agent autonomous penetration-testing system
-> (Go backend + Next.js frontend). It began as a fork of
-> [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) and has since diverged substantially;
-> upstream attribution and the original usage terms are preserved below.
-
 > **Authorization.** This is a security-testing tool. Use it only against systems you own or are
 > explicitly authorized to test. The upstream usage restrictions still apply — read them below.
 
