@@ -110,8 +110,6 @@ docker compose up -d --build  # 本地構建 artifex 鏡像 + postgres
 # → http://localhost:8787
 ```
 
-> 默認的 compose 文件會從本源碼**本地構建鏡像**。若要使用 `ghcr.io/autumn-27/artifex` 的已發佈鏡像，請在 compose 中顯式指定其版本。
-
 鏡像已內置常用工具（ripgrep/curl/vim/npm/nmap…）；`./skills` 與 `./data` 以綁定掛載方式持久化。
 
 #### 為何預設使用主機網絡棧

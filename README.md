@@ -141,9 +141,6 @@ docker compose up -d --build  # builds the artifex image locally + postgres
 # → http://localhost:8787
 ```
 
-> The default compose file **builds the image locally** from this source. To use a published
-> release image from `ghcr.io/autumn-27/artifex`, explicitly select its version in compose.
-
 The image bundles common tools (ripgrep/curl/vim/npm/nmap…); `./skills` and `./data` are
 bind-mounted so they persist.
 
