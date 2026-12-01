@@ -19,8 +19,8 @@ func TestBrowserEngineNormalize(t *testing.T) {
 		{in: "", want: browserEngineCloak},
 		{in: "chromium", want: browserEngineChromium},
 		{in: " CHROMIUM ", want: browserEngineChromium},
-		{in: "cloakbrowser", want: browserEngineCloak},
-		{in: "CloakBrowser", want: browserEngineCloak},
+		{in: "patchright", want: browserEngineCloak},
+		{in: "Patchright", want: browserEngineCloak},
 		{in: "firefox", fails: true},
 		{in: "cloak", fails: true},
 	}
@@ -52,34 +52,34 @@ func TestBrowserMCPLaunchArgsChromium(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("chromium with proxy = %v, want %v", got, want)
 	}
-	// Switching back from cloakbrowser strips its flags and keeps user args.
+	// Switching back from patchright strips its flags and keeps user args.
 	stale := []string{"@playwright/mcp", "--headless", "--cdp-endpoint=http://127.0.0.1:9222", "--ignore-https-errors", "--viewport-size", "1280x720"}
 	got = browserMCPLaunchArgs(stale, browserEngineChromium, "")
 	want = []string{"@playwright/mcp", "--headless", "--viewport-size", "1280x720"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("chromium after cloakbrowser = %v, want %v", got, want)
+		t.Fatalf("chromium after patchright = %v, want %v", got, want)
 	}
 }
 
-func TestBrowserMCPLaunchArgsCloakBrowser(t *testing.T) {
+func TestBrowserMCPLaunchArgsStealth(t *testing.T) {
 	base := []string{"@playwright/mcp", "--headless"}
 	want := []string{"@playwright/mcp", "--headless", "--cdp-endpoint", browserCDPEndpoint, "--ignore-https-errors"}
 	got := browserMCPLaunchArgs(base, browserEngineCloak, "")
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("cloakbrowser args = %v, want %v", got, want)
+		t.Fatalf("patchright args = %v, want %v", got, want)
 	}
 	// A stale chromium proxy flag is dropped: the sidecar owns egress.
 	got = browserMCPLaunchArgs([]string{"@playwright/mcp", "--headless", "--proxy-server", "http://127.0.0.1:8788"}, browserEngineCloak, "http://127.0.0.1:8788")
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("cloakbrowser after chromium = %v, want %v", got, want)
+		t.Fatalf("patchright after chromium = %v, want %v", got, want)
 	}
 	// Re-applying the derived args is idempotent.
 	if again := browserMCPLaunchArgs(got, browserEngineCloak, ""); !reflect.DeepEqual(again, want) {
-		t.Fatalf("cloakbrowser reapply = %v, want %v", again, want)
+		t.Fatalf("patchright reapply = %v, want %v", again, want)
 	}
 	for _, a := range got {
 		if strings.HasPrefix(a, "--proxy-server") {
-			t.Fatalf("cloakbrowser args still carry a proxy flag: %v", got)
+			t.Fatalf("patchright args still carry a proxy flag: %v", got)
 		}
 	}
 }

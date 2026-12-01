@@ -18,8 +18,10 @@ import (
 // Browser-engine values for the browser MCP (settings.browser_engine).
 const (
 	browserEngineChromium = "chromium"
-	browserEngineCloak    = "cloakbrowser"
-	// browserCDPEndpoint is where the CloakBrowser sidecar exposes CDP.
+	// browserEngineCloak is the stealth engine's setting value; the name is
+	// historical.
+	browserEngineCloak = "patchright"
+	// browserCDPEndpoint is where the stealth sidecar exposes CDP.
 	browserCDPEndpoint = "http://127.0.0.1:9222"
 	browserEnginePort  = 9222
 	// browserEngineScript is the sidecar entry point relative to the app directory.
@@ -51,7 +53,7 @@ func normalizeBrowserEngine(v string) (string, error) {
 
 // browserMCPLaunchArgs derives the browser MCP launch arguments for engine.
 // Engine-owned flags are stripped first so switching engines never leaves stale
-// flags behind. cloakbrowser attaches the MCP to the sidecar's CDP endpoint and
+// flags behind. patchright attaches the MCP to the sidecar's CDP endpoint and
 // ignores HTTPS errors there (the sidecar owns the capture-proxy egress);
 // chromium launches its own browser and routes it through proxy when set.
 func browserMCPLaunchArgs(base []string, engine, proxy string) []string {
@@ -90,7 +92,7 @@ func browserEngineDaemonArgs(port int, proxy string) []string {
 	return append(args, "--proxy", proxy)
 }
 
-// browserEngine owns the CloakBrowser sidecar process lifecycle.
+// browserEngine owns the stealth (Patchright) sidecar process lifecycle.
 type browserEngine struct {
 	ensureMu sync.Mutex
 	mu       sync.Mutex
@@ -103,13 +105,13 @@ type browserEngine struct {
 	lastFail time.Time
 }
 
-// browserEngineRetryCooldown rate-limits sidecar restarts so a broken install or
-// missing license does not respawn Python on every MCP connect.
+// browserEngineRetryCooldown rate-limits sidecar restarts so a broken install
+// does not respawn Python on every MCP connect.
 const browserEngineRetryCooldown = time.Minute
 
 func newBrowserEngine() *browserEngine { return &browserEngine{stop: make(chan struct{})} }
 
-// BrowserEngine returns the selected browser engine (default chromium).
+// BrowserEngine returns the selected browser engine (default patchright).
 func (m *Manager) BrowserEngine() string {
 	if m.pg == nil {
 		return browserEngineChromium
@@ -147,7 +149,7 @@ func (m *Manager) SetBrowserEngine(engine string) error {
 	return nil
 }
 
-// EnsureBrowserEngine starts the sidecar when cloakbrowser is selected and its CDP
+// EnsureBrowserEngine starts the sidecar when patchright is selected and its CDP
 // endpoint is not answering. No-op for the chromium engine.
 func (m *Manager) EnsureBrowserEngine() error {
 	if m.BrowserEngine() != browserEngineCloak {
@@ -267,7 +269,7 @@ func (m *Manager) browserEngineProxy() string {
 	return m.GlobalProxy()
 }
 
-// browserEnginePython resolves the interpreter that has cloakbrowser installed.
+// browserEnginePython resolves the interpreter that has patchright installed.
 func (m *Manager) browserEnginePython() string {
 	if m.pg != nil {
 		if v, ok, _ := m.pg.GetSetting(settingPythonInterp); ok && strings.TrimSpace(v) != "" {
@@ -373,7 +375,7 @@ func (m *Manager) shutdownBrowserEngine() {
 	m.stopBrowserEngine()
 }
 
-// watchBrowserEngine restarts the sidecar after a crash while cloakbrowser is selected.
+// watchBrowserEngine restarts the sidecar after a crash while patchright is selected.
 func (m *Manager) watchBrowserEngine() {
 	if m.engine == nil {
 		return

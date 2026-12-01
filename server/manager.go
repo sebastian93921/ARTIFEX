@@ -247,7 +247,7 @@ type Manager struct {
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
 	globalProxy string
-	// engine is the optional CloakBrowser sidecar (nil in bare test managers).
+	// engine is the optional stealth sidecar (nil in bare test managers).
 	engine *browserEngine
 }
 
@@ -265,7 +265,7 @@ const (
 	// only routes the search backend) and the per-profile LLM proxy.
 	settingGlobalProxy = "global_proxy"
 	// settingBrowserEngine selects the browser MCP's engine: chromium (stock) or
-	// cloakbrowser (stealth sidecar over CDP).
+	// patchright (stealth sidecar over CDP).
 	settingBrowserEngine = "browser_engine"
 	settingWorkers       = "workers"
 	settingSlotLease     = "slot_lease"
@@ -706,7 +706,7 @@ const browserMCPName = "browser"
 // syncBrowserMCPProxy reconciles the seeded browser MCP with the current traffic
 // capture and browser-engine state: chromium → route Playwright through the
 // recording proxy (--proxy-server) and trust its MITM CA (NODE_EXTRA_CA_CERTS);
-// cloakbrowser → attach to the sidecar's CDP endpoint and ignore HTTPS errors
+// patchright → attach to the sidecar's CDP endpoint and ignore HTTPS errors
 // there, leaving egress to the sidecar. Idempotent, and a no-op if the user
 // deleted/renamed the MCP. Must be called WITHOUT m.mu held (ProxyAddr/
 // ProxyCACert take the lock).
@@ -747,7 +747,7 @@ func (m *Manager) syncBrowserMCPProxy() {
 		return
 	}
 	if engine == browserEngineCloak {
-		log.Printf(locale.Text(locale.ServerDefault(), "[mcp] Browser MCP uses the CloakBrowser engine at %s"), browserCDPEndpoint)
+		log.Printf(locale.Text(locale.ServerDefault(), "[mcp] Browser MCP uses the Patchright engine at %s"), browserCDPEndpoint)
 	} else if proxy != "" {
 		log.Printf(locale.Text(locale.ServerDefault(), "[mcp] Browser MCP uses capture proxy %s (CA %s)"), proxy, cert)
 	} else {

@@ -28,7 +28,7 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 			return nil, locale.Errorf("stdio transport requires a command")
 		}
 		if m.Name == browserMCPName {
-			// A cloakbrowser MCP is useless without its CDP sidecar; surface the
+			// A stealth-engine MCP is useless without its CDP sidecar; surface the
 			// engine error instead of spawning an MCP that cannot attach.
 			if err := browserEngineEnsure(); err != nil {
 				return nil, err
