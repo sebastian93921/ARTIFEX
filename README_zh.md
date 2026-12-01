@@ -32,13 +32,17 @@ ARTIFEX 設計成可以完全喺你自己嘅硬件上運行。任何 OpenAI/Anth
 
 ## 截圖
 
-截圖來自原上游 ARTEX（中文界面）；英文版構建的界面佈局與之相同。截圖展示的是內置演示數據，並非對真實目標的掃描。
+截圖來自本分支的英文版構建，取自一個實際運行中的安裝；任務相關畫面展示的是對操作者自有網站的示範評估，儀表盤僅顯示彙總數字。
 
 | 儀表盤 | 任務列表 |
 | :---: | :---: |
 | ![儀表盤](screenshots/dashboard.png) | ![任務列表](screenshots/tasks.png) |
+| 任務詳情 — 會話 | 探索路徑 |
+| ![任務會話](screenshots/sessions.png) | ![探索圖](screenshots/graph.png) |
 | 發現 | LLM |
 | ![發現](screenshots/findings.png) | ![LLM](screenshots/llm.png) |
+| 瀏覽器 MCP | 瀏覽器引擎 |
+| ![瀏覽器 MCP](screenshots/mcp.png) | ![瀏覽器引擎](screenshots/settings.png) |
 
 ---
 
@@ -48,6 +52,7 @@ ARTIFEX 設計成可以完全喺你自己嘅硬件上運行。任何 OpenAI/Anth
 
 ## 最新消息
 
+- **瀏覽器 MCP 與可選瀏覽器引擎** — 內置 Playwright MCP 具備逐 agent 可見性，可選 Patchright 隱匿 Chromium 側車或標準 Chromium，並在每次瀏覽器工具調用後自動附加頁面截圖。
 - **任務併發控制** — 單一 `max_active_tasks` 准入設定：引擎按上限准入任務，暫停中的任務不再佔用名額，新建任務可正確准入。
 - **LLM 池併發** — 每個 LLM 設定檔的請求併發上限，以及為整個 intent 執行預留設定檔名額的 slot lease；另支援每個設定檔的最大逾時（`max_timeout_seconds`）與依設定檔預算縮放的壓縮等待視窗。
 - **任務整合與 API 金鑰** — 具範圍限制、可撤銷的 API 金鑰（可選到期日），以及具請求識別碼防重放與標準主機准入的冪等提交 API。
@@ -261,6 +266,14 @@ Claude Code、Codex 與 Pi 可通過 [agent 適配器](adapters/agent/README.md)
 
 **常用參數**：`./start.sh -addr :8787 -proxy :8788`（`-addr` 為前端 + API，`-proxy` 為流量錄製代理）。啓動腳本會將參數原樣透傳給 `artifex`。
 
+### 瀏覽器 MCP
+
+ARTIFEX 內置名為 `browser` 的 Playwright MCP 伺服器；agent 用它處理 JS 較重的頁面、Cookie／會話流程與頁面證據擷取，其工具（`mcp__browser__*`）對 planner、worker、主 agent 與滲透測試 agent 可見。
+
+> **由舊版本升級？** 種子只在 `browser` 列不存在時插入，因此早於「browser MCP 預設啟用」改動的資料庫會保留原有的停用狀態——worker 屆時沒有瀏覽器工具，只能改用臨時腳本。現行版本帶有一次性的 `browser_mcp_default_v1` 遷移，會在升級後首次啟動時自動啟用內置列；日後手動停用則不受影響。若該列仍為停用，請前往 **系統 → MCP**，啟用 `browser` 並按 **重新整理** 以填充工具快取；工具會在 agent 下一次執行時生效。內置列只可停用，不可刪除。
+
+瀏覽器引擎在 **系統設置 → 瀏覽器引擎** 中選擇：**Patchright（隱匿）**（預設）會讓 MCP 透過 CDP 連接隱匿版 Chromium 側車，對外流量仍經錄製 proxy；**標準 Chromium** 則由 Playwright 自行啟動瀏覽器。變更會在下次 MCP 啟動時生效。每次瀏覽器工具調用後，當前頁面會擷取到 `tasks/<id>/i<n>/browser-*.png`，並以縮圖附加到活動記錄（盡力而為；保留策略會隨任務一併清理）。
+
 ### 反向代理部署（HTTPS / 只開放 443）
 
 前端與 API/SSE 都由同一個後端端口（默認 `:8787`）提供服務，實時活動流默認走**同源**地址——因此**無需配置 `NEXT_PUBLIC_SSE_BASE`**。公網只開放 443，把 8787 留在內網即可。
@@ -319,7 +332,7 @@ server {
 
 ## 架構
 
-ARTIFEX（底層實現仍為 ARTIFEX）是一套 **LLM 多 agent 自主滲透系統**：單體 Go 後端（內嵌 Next.js 前端）+ PostgreSQL。agent 能力來自 [`norma`](https://github.com/Autumn-27/norma) SDK（`agentcore` / `tool` / `permission` / `harness` / `memory` / `transcript`）。核心是**雙圖架構**，以及圍繞它構建的兩條自主性機制：**worker 間過程級信息交換**與 **planner 多輪共享 todolist 保持攻擊鏈穩定**。
+ARTIFEX 是一套 **LLM 多 agent 自主滲透系統**：單體 Go 後端（內嵌 Next.js 前端）+ PostgreSQL。agent 能力來自 [`norma`](https://github.com/Autumn-27/norma) SDK（`agentcore` / `tool` / `permission` / `harness` / `memory` / `transcript`）。核心是**雙圖架構**，以及圍繞它構建的兩條自主性機制：**worker 間過程級信息交換**與 **planner 多輪共享 todolist 保持攻擊鏈穩定**。
 
 ### 分層
 
@@ -493,7 +506,7 @@ ARTIFEX 基於 [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX)，並已在
 
 ### 截圖
 
-`screenshots/` 中的截圖是原上游 ARTEX 的圖片（中文界面），未作修改，出處歸屬於上游。
+本 README 展示的截圖取自本分支的英文版構建；`screenshots/wx.png` 仍是上游項目的微信公眾號二維碼，作為上游資產保留。
 
 ---
 

@@ -10,10 +10,10 @@ An LLM multi-agent autonomous penetration-testing system (Go backend + Next.js f
 
 ---
 
-> **About this project.** ARTIFEX — an LLM multi-agent autonomous penetration-testing system by
-> [Autumn-27](https://github.com/Autumn-27/ARTEX) (Baidu "Agent+" attack-defense challenge champion
-> project). This tree is a fork of ARTEX rebranded as **ARTIFEX** with attribution retained; it has
-> since diverged substantially from upstream.
+> **About this project.** ARTIFEX is an LLM multi-agent autonomous penetration-testing system
+> (Go backend + Next.js frontend). It began as a fork of
+> [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) and has since diverged substantially;
+> upstream attribution and the original usage terms are preserved below.
 
 > **Authorization.** This is a security-testing tool. Use it only against systems you own or are
 > explicitly authorized to test. The upstream usage restrictions still apply — read them below.
@@ -48,14 +48,18 @@ includes the bundled skill guidance.
 
 ## Screenshots
 
-Captures from the original upstream ARTEX (Chinese interface); the English build follows the same
-layout. They show the bundled demo data, not scans of live targets.
+Captures from this fork's English build, taken from a live installation. The task views show a
+demo assessment of the operator's own site; the dashboard shows aggregate figures only.
 
 | Dashboard | Tasks |
 | :---: | :---: |
 | ![Dashboard](screenshots/dashboard.png) | ![Task list](screenshots/tasks.png) |
+| Task detail — sessions | Exploration paths |
+| ![Task sessions](screenshots/sessions.png) | ![Exploration graph](screenshots/graph.png) |
 | Findings | LLM |
 | ![Findings](screenshots/findings.png) | ![LLM](screenshots/llm.png) |
+| Browser MCP | Browser engine |
+| ![Browser MCP](screenshots/mcp.png) | ![Browser engine](screenshots/settings.png) |
 
 ---
 
@@ -68,6 +72,7 @@ reusing the upstream component and theme.
 
 ## What's new
 
+- **Browser MCP and selectable browser engine** — a built-in Playwright MCP with per-agent visibility, a Patchright stealth Chromium sidecar or stock Chromium, and automatic page screenshots attached to every browser tool call.
 - **Task concurrency control** — a single `max_active_tasks` admission setting: the engine admits tasks under the cap, paused tasks no longer consume a slot, and newly created tasks are admitted correctly.
 - **LLM pool concurrency** — per-profile request-concurrency caps and slot leases that reserve a profile slot for a whole intent run, plus a per-profile max timeout (`max_timeout_seconds`) and compaction slot-wait scaling with the profile budget.
 - **Task integration and API keys** — scoped, revocable API keys with optional expiry, and idempotent submission APIs with request-ID replay protection and canonical-host admission.
@@ -338,6 +343,26 @@ configuration" page. Optional: `ARTIFEX_LLM_PROVIDER` / `ARTIFEX_LLM_MODEL` / `A
 **Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` is frontend + API, `-proxy` is the
 traffic-capture proxy). The start script passes flags straight through to `artifex`.
 
+### Browser MCP
+
+ARTIFEX ships a built-in Playwright MCP server named `browser`; agents use it for JS-heavy pages,
+cookie/session flows and page-evidence capture, and its tools (`mcp__browser__*`) are visible to the
+planner, worker, main agent and penetration-testing agents.
+
+> **Upgrading from an older build?** The seed inserts the `browser` row only when it is absent, so
+> databases created before the browser MCP became default-on kept their existing row disabled —
+> workers then had no browser tools and fell back to ad-hoc scripts. Current builds carry a one-time
+> `browser_mcp_default_v1` migration that enables the built-in row on the first start after upgrade;
+> a later opt-out is left alone. If the row is still disabled, open **System → MCP**, enable
+> `browser` and press **Refresh** so its tool cache is populated; the tools reach agents on their
+> next run. The built-in row can be disabled, not deleted.
+
+The engine is selected in **System settings → Browser engine**: **Patchright (stealth)** (default)
+attaches the MCP to a stealth Chromium sidecar over CDP and keeps its egress on the recording proxy;
+**Stock Chromium** lets Playwright launch its own browser. The switch applies on the next MCP start.
+After every browser tool call the active page is captured to `tasks/<id>/i<n>/browser-*.png` and
+attached to the activity as a thumbnail (best-effort; retention removes it with the task).
+
 ### Reverse-proxy deployment (HTTPS / only expose 443)
 
 The frontend and the API/SSE are both served from the same backend port (default `:8787`), and the
@@ -417,7 +442,7 @@ Demo mode only produces clearly labeled simulated records and does not touch rea
 
 ## Architecture
 
-ARTIFEX (ARTIFEX under the hood) is an **LLM multi-agent autonomous penetration system**: a single
+ARTIFEX is an **LLM multi-agent autonomous penetration system**: a single
 Go backend (with the Next.js frontend embedded) plus PostgreSQL. Agent capabilities come from the
 [`norma`](https://github.com/Autumn-27/norma) SDK (`agentcore` / `tool` / `permission` / `harness` /
 `memory` / `transcript`). The core is a **two-graph architecture**, with two autonomy mechanisms
@@ -634,8 +659,8 @@ to English. See [docs/PROVENANCE.md](docs/PROVENANCE.md).
 
 ### Screenshots
 
-The captures in `screenshots/` are the original upstream ARTEX images (Chinese interface),
-unchanged and credited to upstream.
+The captures shown in this README were taken from this fork's English build; `wx.png` remains the
+upstream project's WeChat QR code, kept as an upstream asset.
 
 ---
 
