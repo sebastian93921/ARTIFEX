@@ -89,7 +89,7 @@ const mainAgentDefaultTmpl = "You are the main agent of an authorized penetratio
 
 func mainAgentSystem(goal, dataDir, workDir string, langs ...locale.Lang) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()}, langs...)
-	return body + artifactSpec(workDir, langs...)
+	return body + artifactSpec(workDir, langs...) + opsecBlock(langs...)
 }
 
 // Chat handles one human message and returns the assistant reply. emit, if

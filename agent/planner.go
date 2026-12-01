@@ -302,7 +302,7 @@ const plannerDefaultTmpl = "You are the planner in an authorized penetration-tes
 
 func plannerSystem(goal, dataDir, workDir string, langs ...locale.Lang) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()}, langs...)
-	return body + artifactSpec(workDir, langs...)
+	return body + artifactSpec(workDir, langs...) + opsecBlock(langs...)
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
