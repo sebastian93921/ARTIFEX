@@ -640,6 +640,15 @@ func (d *DB) SetFootholdStatus(id int64, status string) error {
 // UpdateFoothold rewrites the mutable metadata of one row. Only non-empty
 // fields are applied (the agent patches incrementally).
 func (d *DB) UpdateFoothold(id int64, patch FootholdInput) (*Foothold, error) {
+	// Escape flags feed the deterministic grade; an unvalidated patch could
+	// inflate a container foothold's tier without any real escape surface.
+	if len(patch.IsolationFlags) > 0 {
+		flags, err := normalizeFootholdFlags(patch.IsolationFlags)
+		if err != nil {
+			return nil, err
+		}
+		patch.IsolationFlags = flags
+	}
 	f, err := scanFoothold(d.QueryRow(`UPDATE footholds SET
   host        = CASE WHEN $2='' THEN host ELSE $2 END,
   ip          = CASE WHEN $3='' THEN ip ELSE $3 END,
@@ -837,6 +846,13 @@ func (d *DB) PurgeCandidates(scope string, taskID, companyID, footholdID int64) 
 		}
 		args = append(args, footholdID)
 		q += ` AND id=$1`
+		// An agent-scoped single purge must never execute another task's
+		// cleanup script. taskID=0 keeps the operator's purge-any behaviour;
+		// detached rows (task_id=0) remain purgeable from task context.
+		if taskID > 0 {
+			args = append(args, taskID)
+			q += ` AND (task_id=$2 OR task_id=0)`
+		}
 	case "task":
 		if taskID <= 0 {
 			return nil, locale.Errorf("task-scope purge requires a task id")

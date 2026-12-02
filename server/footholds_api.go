@@ -9,6 +9,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -38,6 +40,11 @@ func (s *Server) listFootholds(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
+	offset := atoiDefault(q.Get("offset"), 0)
+	if offset < 0 {
+		writeErr(w, 400, locale.Text(responseLanguage(w), "offset must not be negative"))
+		return
+	}
 	rows, err := s.footholdRows(db.FootholdFilter{
 		TaskID:        int64(atoiDefault(q.Get("task_id"), 0)),
 		CompanyID:     int64(atoiDefault(q.Get("company_id"), 0)),
@@ -49,7 +56,7 @@ func (s *Server) listFootholds(w http.ResponseWriter, r *http.Request) {
 		Tactic:        strings.ToLower(strings.TrimSpace(q.Get("tactic"))),
 		IncludeClosed: q.Get("include_closed") == "true" || q.Get("include_closed") == "1",
 		Limit:         limit,
-		Offset:        atoiDefault(q.Get("offset"), 0),
+		Offset:        offset,
 	})
 	if err != nil {
 		writeError(w, 500, err)
@@ -170,6 +177,15 @@ func (s *Server) footholdBeats(w http.ResponseWriter, r *http.Request) {
 // POST /api/footholds/{id}/revoke — stop using it without running cleanup.
 func (s *Server) revokeFoothold(w http.ResponseWriter, r *http.Request) {
 	id := int64(atoiDefault(r.PathValue("id"), 0))
+	f, err := s.m.pg.GetFoothold(id)
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	if f == nil {
+		writeErr(w, 404, locale.Text(responseLanguage(w), "foothold not found"))
+		return
+	}
 	if err := s.m.pg.SetFootholdStatus(id, db.FootholdRevoked); err != nil {
 		writeError(w, 500, err)
 		return
@@ -276,6 +292,12 @@ func (s *Server) purgeFootholdsAPI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, locale.Text(responseLanguage(w), "scope must be single|task|company|all"))
 		return
 	}
+	if (scope == "single" && req.FootholdID <= 0) ||
+		(scope == "task" && req.TaskID <= 0) ||
+		(scope == "company" && req.CompanyID <= 0) {
+		writeErr(w, 400, locale.Text(responseLanguage(w), "invalid arguments: purge scope requires a target id"))
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	report, err := s.purgeFootholds(ctx, scope, req.TaskID, req.CompanyID, req.FootholdID, "operator")
@@ -331,7 +353,10 @@ func (s *Server) appraiseFootholdAPI(w http.ResponseWriter, r *http.Request) {
 		WithLLM bool `json:"with_llm"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, 400, locale.Text(responseLanguage(w), "invalid JSON: ")+err.Error())
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()

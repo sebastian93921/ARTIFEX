@@ -515,6 +515,13 @@ func (t *ToolSet) footholdRevoke() actool.CoreTool {
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(locale.Text(t.language, "invalid arguments: ") + err.Error()), nil
 			}
+			current, err := footholdDB.GetFoothold(a.ID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if current == nil {
+				return actool.Errorf(locale.Text(t.language, "foothold not found: ") + fmt.Sprint(a.ID)), nil
+			}
 			stopped := 0
 			if footholdTunnels != nil {
 				stopped = footholdTunnels.StopFoothold(a.ID)

@@ -32,6 +32,7 @@ func init() {
 	RegisterZH("Invalid task category ID", "無效的任務分類 ID")
 	RegisterZH("task_ids must contain 1-%d entries", "task_ids 必須包含 1-%d 個項目")
 	RegisterZH("Provide at least name or pinned", "至少須提供 name 或 pinned")
+	RegisterZH("Provide at least name, pinned, or auto_redteam", "至少須提供 name、pinned 或 auto_redteam")
 	RegisterZH("Task name must not be empty", "任務名稱不可為空")
 	RegisterZH("Task name must be at most %d characters", "任務名稱最多 %d 個字元")
 	RegisterZH("LLM profile not found", "找不到 LLM 設定檔")
