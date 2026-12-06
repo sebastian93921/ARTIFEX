@@ -661,7 +661,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 	}
 	// Foothold registry: workers can reuse an existing exit node instead of
 	// building new infrastructure; write tools stay gated by the setting.
-	return append(tools, t.footholdTools()...)
+	// LLM application attack surface (skills/ai-llm-app-attack): prompt probe,
+	// indirect injection plant, vector-store and model-API enumeration, and
+	// behavioral fingerprinting.
+	return append(append(tools, t.footholdTools()...), t.llmappTools()...)
 }
 
 // MainAgentTools returns the human-interface tool set.
