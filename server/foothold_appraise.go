@@ -139,7 +139,7 @@ func (s *Server) appraiseFoothold(ctx context.Context, id int64, withLLM bool) (
 			}
 			source, modelName, dropped = "llm", model, drop
 			if len(extra) > 0 {
-				entries = append(entries, extra...)
+				entries = foothold.MergeTTPs(entries, extra)
 			}
 		} else {
 			appraisal["llm"] = map[string]any{"status": "unavailable"}

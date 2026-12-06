@@ -41,7 +41,9 @@ database stores only metadata; losing the work directory loses the access.
 `pending` (registered, never beat) → `active` (successful heartbeat) →
 `dormant` (three consecutive failures) → `lost` (ten failures or TTL expiry).
 `revoked` and `purged` are terminal; a manual probe must not resurrect them.
-TTL expiry always wins for a live row. Every transition is recorded as a beat.
+Revoked rows remain purgeable because revoke only disables access; `purged` is the
+only state where the artefact is known to be gone. TTL expiry always wins for a
+live row. Every transition is recorded as a beat.
 
 ## Scope admission
 
@@ -56,6 +58,20 @@ IP containment uses the schema's `try_inet()` helper because `assets.ip` is free
 text; a direct `::inet` cast would let one non-IP row break the check. A host
 discovered off-graph must be inserted with `insert_assets` first, which also links
 it to the task.
+
+Registration serialises on the task with a transaction-scoped advisory lock;
+concurrent registrations of the same host/access dedupe to one live row. The
+per-task cap counts live rows (`pending`, `active`, `dormant`); `lost`, `revoked`
+and `purged` rows do not block a replacement.
+
+## Write scope
+
+`foothold_update`, `foothold_appraise`, `foothold_revoke`, tier and TTP changes
+address a row by ID in the global registry, so an agent can touch another task's
+row when it knows the ID. `foothold_use` and agent single purge are task-scoped:
+they refuse a row owned by another task. This split is intentional — the registry
+is a shared engagement resource, while use and cleanup must not cross task
+boundaries.
 
 ## Grading
 
@@ -114,9 +130,9 @@ revoke/purge stops it. The SSH hop uses `StrictHostKeyChecking=no` (no pinned ho
 key); acceptable for an operator-owned host but a MITM could impersonate it.
 
 The tunnel returns a socks5 URL. Bash users export `ALL_PROXY`; HTTP tools may
-pass the proxy explicitly. The browser engine is not proxied. `withFootholdProxy`
-exists for wiring an HTTP client through the tunnel, but is not yet called by the
-built-in HTTP tools.
+pass the proxy explicitly. The browser engine is not proxied. The built-in HTTP
+tools do not automatically use the tunnel: the agent exports `ALL_PROXY` for
+Bash and passes the proxy to HTTP tools when it needs the foothold egress.
 
 ## Cleanup
 
@@ -135,9 +151,10 @@ terminal cleanup runs task-scope purge by default when
 
 ## Limitations
 
-- The beacon callback receiver is not wired in this build: a row whose heartbeat
-  protocol resolves to `beacon` reports "beacon check unavailable" and will
-  degrade to lost. Set `beat_protocol` to `http`/`tcp`/`ssh` when possible.
+- The beacon callback receiver is not wired in this build. If the row carries
+  `identity.probe_url`, the prober falls back to a bounded HTTP GET; otherwise it
+  reports "beacon check unavailable" and the row degrades to lost. Set
+  `beat_protocol` to `http`/`tcp`/`ssh` when possible.
 - The registry is metadata; it does not itself keep a shell alive. The heartbeat
   proves reachability, not session state.
 - The web UI is not implemented; use the REST API.

@@ -112,7 +112,8 @@ func (e *fhAPIEdge) fixture(prefix string) (int64, int64) {
 	})
 	f, err := e.m.pg.RegisterFoothold(db.FootholdInput{
 		TaskID: task.ID, AssetID: assetID, Label: prefix + "-fh", Host: "198.51.100.31",
-		AccessKind: "http", Privilege: "user", PersistKind: "none",
+		AccessKind: "ssh", AccessUser: "ops", AuthRef: "/tmp/fh-key",
+		Privilege: "user", PersistKind: "none",
 	}, 8)
 	if err != nil {
 		e.t.Fatalf("register foothold: %v", err)
@@ -141,8 +142,11 @@ func TestFHEdgeAPIUseRevokedFoothold(t *testing.T) {
 		t.Fatalf("revoke: %v", err)
 	}
 	code, out := e.do("POST", fmt.Sprintf("/api/footholds/%d/use", id), map[string]any{"task_id": taskID})
-	if code != http.StatusBadRequest && code != http.StatusForbidden {
-		t.Errorf("DEF candidate: use on revoked foothold returned %d body=%v, want 400/403", code, out)
+	if code != http.StatusBadRequest {
+		t.Errorf("DEF candidate: use on revoked foothold returned %d body=%v, want 400", code, out)
+	}
+	if !strings.Contains(fmt.Sprint(out), "not usable in status") {
+		t.Errorf("use on revoked foothold must explain the status, got %v", out)
 	}
 }
 

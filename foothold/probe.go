@@ -90,6 +90,17 @@ func (t Target) addr(def int) string {
 	return net.JoinHostPort(t.host(), strconv.Itoa(t.port(def)))
 }
 
+// probeURL returns the optional callback URL recorded in identity.probe_url.
+// Beacon rows use it as a reachability check when no live callback receiver is
+// wired; HTTP rows use it to probe a specific path instead of the host root.
+func (t Target) probeURL() string {
+	if t.Identity == nil {
+		return ""
+	}
+	v, _ := t.Identity["probe_url"].(string)
+	return strings.TrimSpace(v)
+}
+
 // Prober runs one liveness check per protocol. BeaconCheck is injected by the
 // server: it looks up a live callback session for this foothold (only used by
 // beacon_kind=beacon rows, where the target calls back instead of being dialed).
@@ -126,10 +137,14 @@ func (p *Prober) Probe(ctx context.Context, t Target) Result {
 	var detail string
 	switch proto {
 	case "beacon":
-		if p.BeaconCheck == nil {
-			ok, detail = false, "beacon check unavailable on this server"
-		} else {
+		if t.probeURL() != "" {
+			// The target calls back to a known URL; a bounded GET is the best
+			// liveness signal available without a live callback receiver.
+			ok, detail = p.probeHTTP(ctx, t, "http")
+		} else if p.BeaconCheck != nil {
 			ok, detail = p.BeaconCheck(ctx, t)
+		} else {
+			ok, detail = false, "beacon check unavailable; set identity.probe_url to a reachable callback URL"
 		}
 	case "ssh":
 		ok, detail = p.probeSSH(ctx, t)
@@ -203,12 +218,7 @@ func (p *Prober) probeHTTP(ctx context.Context, t Target, proto string) (bool, s
 	if proto == "https" {
 		scheme = "https"
 	}
-	url := ""
-	if t.Identity != nil {
-		if v, ok := t.Identity["probe_url"].(string); ok && strings.TrimSpace(v) != "" {
-			url = strings.TrimSpace(v)
-		}
-	}
+	url := t.probeURL()
 	if url == "" {
 		port := t.port(80)
 		if scheme == "https" && t.Port == 0 {

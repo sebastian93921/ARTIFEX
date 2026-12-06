@@ -14,11 +14,8 @@ package agent
 
 import (
 	"context"
-	cryptotls "crypto/tls"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -99,30 +96,6 @@ func (t *ToolSet) footholdProxyURL() string {
 		return ""
 	}
 	return footholdTunnels.ProxyFor(t.taskID)
-}
-
-// withFootholdProxy re-routes an HTTP client through the task's foothold egress
-// tunnel. Trade-off, documented in docs/foothold-registry.md: the socks5 hop
-// carries plain net/http (so the exit IP/geography matches the compromised
-// host) but loses the uTLS ClientHello shaping, which cannot run over a proxied
-// dialer. Header identity (UA/sec-ch-*) still follows the persona. Once the
-// tunnel is gone the shaped client comes back automatically.
-func (t *ToolSet) withFootholdProxy(base *http.Client) *http.Client {
-	proxy := t.footholdProxyURL()
-	if proxy == "" || base == nil {
-		return base
-	}
-	u, err := url.Parse(proxy)
-	if err != nil {
-		return base
-	}
-	tr := &http.Transport{
-		Proxy:               http.ProxyURL(u),
-		TLSClientConfig:     &cryptotls.Config{InsecureSkipVerify: true}, // target-side fetch surface
-		IdleConnTimeout:     60 * time.Second,
-		MaxIdleConnsPerHost: 2,
-	}
-	return &http.Client{Transport: tr, Timeout: base.Timeout, CheckRedirect: base.CheckRedirect}
 }
 
 // footholdTools returns the registry tools; nil when no store is injected.

@@ -466,10 +466,21 @@ func (d *DB) RegisterFoothold(in FootholdInput, maxPerTask int) (*Foothold, erro
 		return nil, locale.Errorf("%s", reason)
 	}
 
+	// Count/dedupe/insert must be one atomic step: two workers can otherwise
+	// register the same host twice or exceed the per-task cap. The advisory lock
+	// is transaction-scoped and serialises registrations for this task only.
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, locale.Errorf("register foothold: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock($1)`, in.TaskID); err != nil {
+		return nil, locale.Errorf("foothold register lock: %w", err)
+	}
 	if maxPerTask > 0 {
 		var n int
-		if err := d.QueryRow(`SELECT count(*) FROM footholds
-WHERE task_id=$1 AND status NOT IN ('revoked','purged')`, in.TaskID).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT count(*) FROM footholds
+WHERE task_id=$1 AND status IN ('pending','active','dormant')`, in.TaskID).Scan(&n); err != nil {
 			return nil, locale.Errorf("foothold count: %w", err)
 		}
 		if n >= maxPerTask {
@@ -478,9 +489,9 @@ WHERE task_id=$1 AND status NOT IN ('revoked','purged')`, in.TaskID).Scan(&n); e
 	}
 
 	var dup int64
-	if err := d.QueryRow(`SELECT id FROM footholds
+	if err := tx.QueryRow(`SELECT id FROM footholds
 WHERE task_id=$1 AND (host=$2 OR ($2='' AND ip=$3)) AND access_kind=$4
-  AND status NOT IN ('revoked','purged') ORDER BY id DESC LIMIT 1`,
+  AND status IN ('pending','active','dormant') ORDER BY id DESC LIMIT 1`,
 		in.TaskID, in.Host, in.IP, in.AccessKind).Scan(&dup); err == nil && dup > 0 {
 		return nil, locale.Errorf("host %s is already registered as foothold #%d for this task", in.Host, dup)
 	} else if err != nil && err != sql.ErrNoRows {
@@ -489,10 +500,10 @@ WHERE task_id=$1 AND (host=$2 OR ($2='' AND ip=$3)) AND access_kind=$4
 
 	companyName := ""
 	if in.CompanyID > 0 {
-		_ = d.QueryRow(`SELECT name FROM companies WHERE id=$1`, in.CompanyID).Scan(&companyName)
+		_ = tx.QueryRow(`SELECT name FROM companies WHERE id=$1`, in.CompanyID).Scan(&companyName)
 	}
 	if companyName == "" && in.AssetID > 0 {
-		_ = d.QueryRow(`SELECT COALESCE(c.name,'') FROM assets a LEFT JOIN companies c ON c.id=a.company_id WHERE a.id=$1`, in.AssetID).Scan(&companyName)
+		_ = tx.QueryRow(`SELECT COALESCE(c.name,'') FROM assets a LEFT JOIN companies c ON c.id=a.company_id WHERE a.id=$1`, in.AssetID).Scan(&companyName)
 	}
 	identity := "{}"
 	if len(in.Identity) > 0 {
@@ -501,7 +512,7 @@ WHERE task_id=$1 AND (host=$2 OR ($2='' AND ip=$3)) AND access_kind=$4
 		}
 	}
 
-	f, err := scanFoothold(d.QueryRow(`
+	f, err := scanFoothold(tx.QueryRow(`
 INSERT INTO footholds(
   task_id, exploration_id, company_id, company_name, asset_id, label, host, ip, port,
   hostname, os, arch, access_kind, access_user, auth_ref, privilege, persist_kind,
@@ -520,6 +531,9 @@ RETURNING `+footholdCols,
 		in.Isolation, marshalStringArray(in.IsolationFlags), in.CredentialScope))
 	if err != nil {
 		return nil, locale.Errorf("register foothold %q: %w", in.Label, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, locale.Errorf("register foothold commit: %w", err)
 	}
 	return f, nil
 }
@@ -681,11 +695,30 @@ func (d *DB) UpdateFoothold(id int64, patch FootholdInput) (*Foothold, error) {
 	if patch.BeatSeconds > 0 && (patch.BeatSeconds < 30 || patch.BeatSeconds > 86400) {
 		return nil, locale.Errorf("beat_seconds %d out of range 30-86400", patch.BeatSeconds)
 	}
+	if patch.TTL < 0 {
+		return nil, locale.Errorf("ttl must not be negative")
+	}
 	if patch.TTL > 30*24*time.Hour {
 		patch.TTL = 30 * 24 * time.Hour
 	}
+	cur, err := d.GetFoothold(id)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		return nil, nil
+	}
+	if patch.PersistKind != "" && patch.PersistKind != "none" && patch.PurgeScript == "" && cur.PurgeScript == "" {
+		return nil, locale.Errorf("persist_kind=%s requires a purge_script (how to remove the artefact)", patch.PersistKind)
+	}
 	if patch.MarkerToken != "" && patch.PurgeScript != "" && !strings.Contains(patch.PurgeScript, patch.MarkerToken) {
 		return nil, locale.Errorf("purge_script must reference marker_token %q so cleanup can prove which artefact it removes", patch.MarkerToken)
+	}
+	if patch.PurgeScript != "" && cur.MarkerToken != "" && !strings.Contains(patch.PurgeScript, cur.MarkerToken) {
+		return nil, locale.Errorf("purge_script must reference the existing marker_token %q", cur.MarkerToken)
+	}
+	if patch.MarkerToken != "" && cur.PurgeScript != "" && !strings.Contains(cur.PurgeScript, patch.MarkerToken) {
+		return nil, locale.Errorf("existing purge_script must reference the new marker_token %q", patch.MarkerToken)
 	}
 	f, err := scanFoothold(d.QueryRow(`UPDATE footholds SET
   host        = CASE WHEN $2='' THEN host ELSE $2 END,
@@ -818,9 +851,19 @@ func nextFootholdStatus(current string, ok bool, failStreak int, ttlExpired bool
 
 // RecordFootholdBeat appends one observation and advances the row's state.
 func (d *DB) RecordFootholdBeat(id int64, ok bool, latencyMS int, detail string) (*Foothold, error) {
-	f, err := d.GetFoothold(id)
-	if err != nil || f == nil {
-		return f, err
+	// Lock the row for the read-modify-write so two concurrent beats cannot
+	// both read the same fail_streak and lose a failure.
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, locale.Errorf("record beat %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	f, err := scanFoothold(tx.QueryRow(`SELECT `+footholdCols+` FROM footholds WHERE id=$1 FOR UPDATE`, id))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, locale.Errorf("record beat %d: %w", id, err)
 	}
 	streak := 0
 	if !ok {
@@ -828,7 +871,7 @@ func (d *DB) RecordFootholdBeat(id int64, ok bool, latencyMS int, detail string)
 	}
 	ttlExpired := f.TTLAt != nil && time.Now().After(*f.TTLAt)
 	status := nextFootholdStatus(f.Status, ok, streak, ttlExpired)
-	if _, err := d.Exec(`
+	if _, err := tx.Exec(`
 UPDATE footholds SET
   status      = $2,
   fail_streak = $3,
@@ -837,9 +880,12 @@ UPDATE footholds SET
 WHERE id=$1`, id, status, streak, ok); err != nil {
 		return nil, locale.Errorf("record beat %d: %w", id, err)
 	}
-	if _, err := d.Exec(`INSERT INTO foothold_beats(foothold_id, ok, latency_ms, detail) VALUES ($1,$2,$3,$4)`,
+	if _, err := tx.Exec(`INSERT INTO foothold_beats(foothold_id, ok, latency_ms, detail) VALUES ($1,$2,$3,$4)`,
 		id, ok, latencyMS, truncateDetail(detail)); err != nil {
 		return nil, locale.Errorf("insert beat %d: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, locale.Errorf("record beat commit %d: %w", id, err)
 	}
 	return d.GetFoothold(id)
 }
