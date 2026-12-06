@@ -72,7 +72,11 @@ func (tm *Tunnels) Start(ctx context.Context, taskID, footholdID int64, t Target
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 
-	runCtx, cancel := context.WithCancel(ctx)
+	// The tunnel must outlive the request/tool call that started it; only Stop()
+	// cancels it. WithoutCancel keeps context values (logging/tracing) but drops
+	// the caller's cancellation, which otherwise kills ssh as soon as an HTTP
+	// handler returns.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	args := []string{
 		"-N",
 		"-D", addr,

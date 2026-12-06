@@ -133,13 +133,14 @@ func (t *ToolSet) footholdTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		t.footholdRegister(), t.footholdList(), t.footholdUse(),
 		t.footholdUpdate(), t.footholdAppraise(), t.footholdRevoke(), t.footholdPurge(),
+		t.footholdProbe(), t.footholdTunnelStop(),
 	}
 }
 
 func (t *ToolSet) footholdRegister() actool.CoreTool {
 	return writeTool(
 		"foothold_register",
-		locale.Text(t.language, "Register an asset you have taken control of into the Foothold Registry (the persistent 上线列表 / session list), so later tasks can reuse its access, its egress vantage point and its identity traits instead of exposing new infrastructure. Use it right after you confirm control (shell/credential works) and only for hosts already inside this task's or the company's scope — asset_id is required and the platform rejects out-of-scope assets (insert_assets a newly discovered host first). Rules: (1) persist_kind != none REQUIRES purge_script, an idempotent command that removes exactly the artefact you installed and references the marker token returned by payload_marker; a registration without a cleanup path is refused. (2) auth_ref is a PATH to a key under this task's work directory, never key material. (3) Record what the host is good for in capabilities (lateral, code-read, traffic-capture, domain-admin-creds, egress) and which networks it can reach in reachable_cidrs — that is what makes the registry useful for the next task. (4) Keep persistence minimal and reversible; never modify business data or authentication stores."),
+		locale.Text(t.language, "Register an asset you have taken control of into the Foothold Registry (the persistent 上线列表 / session list), so later tasks can reuse its access, its egress vantage point and its identity traits instead of exposing new infrastructure. Use it right after you confirm control (shell/credential works) and only for hosts already inside this task's or the company's scope — asset_id is required and the platform rejects out-of-scope assets (insert_assets a newly discovered host first). Rules: (1) persist_kind != none REQUIRES purge_script, an idempotent command that removes exactly the artefact you installed and references the marker token you embedded in that artefact; a registration without a cleanup path is refused. (2) auth_ref is a PATH to a key under this task's work directory, never key material. (3) Record what the host is good for in capabilities (lateral, code-read, traffic-capture, domain-admin-creds, egress) and which networks it can reach in reachable_cidrs — that is what makes the registry useful for the next task. (4) Keep persistence minimal and reversible; never modify business data or authentication stores."),
 		obj(map[string]any{
 			"label":            str(locale.Text(t.language, "Short operator-facing name, e.g. blue-web-01")),
 			"asset_id":         intp(locale.Text(t.language, "Asset id from list_assets (required). It must be inside this task's/company's scope; use insert_assets first for a newly discovered host")),
@@ -153,10 +154,10 @@ func (t *ToolSet) footholdRegister() actool.CoreTool {
 			"access_user":      str(locale.Text(t.language, "Account used for access")),
 			"auth_ref":         str(locale.Text(t.language, "Path to the key under this task's work directory (a reference, never the key body)")),
 			"privilege":        str(locale.Text(t.language, "unknown|user|service|admin|root|domain_admin")),
-			"persist_kind":     str(locale.Text(t.language, "none|ssh_key|cron|systemd|webshell|beacon — how access survives")),
+			"persist_kind":     str(locale.Text(t.language, "none|ssh_key|cron|systemd|webshell|beacon|stego — how access survives")),
 			"persist_path":     str(locale.Text(t.language, "Where the artefact lives on the target")),
 			"purge_script":     str(locale.Text(t.language, "Idempotent shell command that removes the artefact and references the marker token; required when persist_kind != none")),
-			"marker_token":     str(locale.Text(t.language, "Token returned by payload_marker for the artefact")),
+			"marker_token":     str(locale.Text(t.language, "Unique token embedded in the artefact; the purge script must reference it")),
 			"reachable_cidrs":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": locale.Text(t.language, "Networks this host can reach (CIDR), e.g. 203.0.113.0/24")},
 			"capabilities":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": locale.Text(t.language, "What this host enables: lateral, code-read, traffic-capture, domain-admin-creds, egress, credential-store")},
 			"identity":         map[string]any{"type": "object", "description": locale.Text(t.language, "Identity traits for spoofing: ua, hostname, tls_family, cert_ref, session_ref, probe_url")},
@@ -390,6 +391,14 @@ func (t *ToolSet) footholdUpdate() actool.CoreTool {
 			"isolation":        str(locale.Text(t.language, "host|vm|container|pod|appliance|network_device")),
 			"isolation_flags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": locale.Text(t.language, "privileged, docker_sock, host_pid, host_path, host_network, cap_sys_admin")},
 			"credential_scope": str(locale.Text(t.language, "unknown|none|local|domain|cloud")),
+			"persist_kind":     str(locale.Text(t.language, "none|ssh_key|cron|systemd|webshell|beacon|stego — how access survives")),
+			"persist_path":     str(locale.Text(t.language, "Where the artefact lives on the target")),
+			"purge_script":     str(locale.Text(t.language, "Idempotent shell command that removes the artefact and references the marker token")),
+			"marker_token":     str(locale.Text(t.language, "Marker token the purge script must reference")),
+			"beacon_kind":      str(locale.Text(t.language, "probe (we dial out) or beacon (target calls back to a listener)")),
+			"beat_protocol":    str(locale.Text(t.language, "ssh|http|https|tcp|beacon — default follows access_kind")),
+			"beat_seconds":     intp(locale.Text(t.language, "Heartbeat interval in seconds (30-86400)")),
+			"ttl_hours":        intp(locale.Text(t.language, "How long the artefact may live, in hours (1-720; 0 keeps the current TTL)")),
 			"ttps":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": locale.Text(t.language, "ATT&CK ids observed since registration (validated against the v19.2 catalog)")},
 		}, "id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -415,6 +424,14 @@ func (t *ToolSet) footholdUpdate() actool.CoreTool {
 				Isolation       string   `json:"isolation"`
 				IsolationFlags  []string `json:"isolation_flags"`
 				CredentialScope string   `json:"credential_scope"`
+				PersistKind     string   `json:"persist_kind"`
+				PersistPath     string   `json:"persist_path"`
+				PurgeScript     string   `json:"purge_script"`
+				MarkerToken     string   `json:"marker_token"`
+				BeaconKind      string   `json:"beacon_kind"`
+				BeatProtocol    string   `json:"beat_protocol"`
+				BeatSeconds     int      `json:"beat_seconds"`
+				TTLHours        int      `json:"ttl_hours"`
 				TTPs            []string `json:"ttps"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
@@ -427,6 +444,10 @@ func (t *ToolSet) footholdUpdate() actool.CoreTool {
 				Identity: a.Identity, Note: a.Note,
 				Isolation: a.Isolation, IsolationFlags: a.IsolationFlags,
 				CredentialScope: a.CredentialScope,
+				PersistKind:     a.PersistKind, PersistPath: a.PersistPath,
+				PurgeScript: a.PurgeScript, MarkerToken: a.MarkerToken,
+				BeaconKind: a.BeaconKind, BeatProtocol: a.BeatProtocol,
+				BeatSeconds: a.BeatSeconds, TTL: time.Duration(a.TTLHours) * time.Hour,
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -494,6 +515,71 @@ func (t *ToolSet) footholdAppraise() actool.CoreTool {
 			}
 			out["hint"] = locale.Text(t.language, "Tier is rules-derived and auditable; treat the narrative as advice. Higher blue_score means the blue team is more likely to notice this foothold — lower the heartbeat or shorten the TTL before using it heavily.")
 			return jsonResult(out)
+		},
+	)
+}
+
+func (t *ToolSet) footholdProbe() actool.CoreTool {
+	return writeTool(
+		"foothold_probe",
+		locale.Text(t.language, "Run one heartbeat now instead of waiting for the sweeper: a bounded liveness check over the row's beat protocol (ssh banner/auth, HTTP, TCP, or beacon). Records the observation, advances the status state machine and re-grades on a status change. Use it after registering a row so foothold_use does not have to wait for the first sweep."),
+		obj(map[string]any{
+			"id": intp(locale.Text(t.language, "Foothold id from foothold_list")),
+		}, "id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if res, bad := t.footholdGate(); bad {
+				return res, nil
+			}
+			var a struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(locale.Text(t.language, "invalid arguments: ") + err.Error()), nil
+			}
+			f, err := footholdDB.GetFoothold(a.ID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if f == nil {
+				return actool.Errorf(locale.Text(t.language, "foothold not found: ") + fmt.Sprint(a.ID)), nil
+			}
+			p := foothold.NewProber()
+			res := p.Probe(ctx, foothold.TargetFromFoothold(*f))
+			updated, err := footholdDB.RecordFootholdBeat(f.ID, res.OK, res.LatencyMS, res.Detail)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if updated != nil && updated.Status != f.Status {
+				if graded, gErr := foothold.ApplyRulesGrade(footholdDB, f.ID); gErr == nil && graded != nil {
+					updated = graded
+				}
+			}
+			return jsonResult(map[string]any{
+				"ok": res.OK, "latency_ms": res.LatencyMS, "detail": res.Detail,
+				"foothold": updated,
+				"hint":     locale.Text(t.language, "A successful probe moves a pending row to active so foothold_use can start an egress tunnel; repeated failures move it to dormant, then lost."),
+			})
+		},
+	)
+}
+
+func (t *ToolSet) footholdTunnelStop() actool.CoreTool {
+	return writeTool(
+		"foothold_tunnel_stop",
+		locale.Text(t.language, "Stop this task's egress tunnel without revoking the foothold. The registry row and its access stay intact; only the local socks listener is torn down. Use it when the task no longer needs the pivot, then keep or revoke the row separately."),
+		obj(map[string]any{}),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if res, bad := t.footholdGate(); bad {
+				return res, nil
+			}
+			if t.taskID <= 0 {
+				return actool.Errorf(locale.Text(t.language, "foothold_tunnel_stop requires task context")), nil
+			}
+			if footholdTunnels == nil {
+				return actool.Errorf(locale.Text(t.language, "tunnel manager is not enabled on this server")), nil
+			}
+			stopped := footholdTunnels.Stop(t.taskID)
+			return jsonResult(map[string]any{"task_id": t.taskID, "stopped": stopped})
 		},
 	)
 }

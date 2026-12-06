@@ -81,7 +81,7 @@ func TestFootholdRegistryLifecycle(t *testing.T) {
 			Host: "198.51.100.12", IP: "198.51.100.12", Port: 22,
 			AccessKind: "ssh", AccessUser: "ops", AuthRef: "/tmp/key",
 			Privilege: "root", PersistKind: "cron", PersistPath: "/var/tmp/.cache-sync",
-			PurgeScript:  "ssh -i /tmp/key ops@198.51.100.12 'crontab -l | grep -v cache-sync | crontab -'",
+			PurgeScript:  "ssh -i /tmp/key ops@198.51.100.12 'crontab -l | grep -v cache-sync | crontab -' # deadbeefdeadbeefdeadbeefdeadbeef",
 			MarkerToken:  "deadbeefdeadbeefdeadbeefdeadbeef",
 			Reachable:    []string{"198.51.100.0/24"},
 			Capabilities: []string{"lateral", "egress"},

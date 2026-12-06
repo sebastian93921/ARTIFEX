@@ -44,12 +44,14 @@ const PurgeAllConfirmWord = "PURGE-ALL"
 // the listener/relay tools still need a human even in full-auto mode, because
 // those are the calls that can hurt the target or this host.
 var footholdAutoApproveTools = map[string]bool{
-	"foothold_register": true,
-	"foothold_update":   true,
-	"foothold_appraise": true,
-	"foothold_revoke":   true,
-	"foothold_purge":    true,
-	"foothold_use":      true,
+	"foothold_register":    true,
+	"foothold_update":      true,
+	"foothold_appraise":    true,
+	"foothold_revoke":      true,
+	"foothold_purge":       true,
+	"foothold_use":         true,
+	"foothold_probe":       true,
+	"foothold_tunnel_stop": true,
 }
 
 // effectiveFullAutoRedteam resolves the switch for one task (0 = no task: the
