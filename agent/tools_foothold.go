@@ -90,6 +90,33 @@ func (t *ToolSet) footholdGate() (actool.Result, bool) {
 	return actool.Result{}, false
 }
 
+// footholdRowInScope loads a row and enforces the caller task's scope. The
+// registry is shared across tasks, but an agent must not write a row for an
+// asset outside its own task/company scope; out-of-scope writes are refused
+// with the scope reason. The operator REST API is not task-scoped.
+func (t *ToolSet) footholdRowInScope(id int64) (*db.Foothold, actool.Result, bool) {
+	if t.taskID <= 0 {
+		return nil, actool.Errorf(locale.Text(t.language, "foothold writes require task context")), true
+	}
+	f, err := footholdDB.GetFoothold(id)
+	if err != nil {
+		return nil, actool.Errorf(err.Error()), true
+	}
+	if f == nil {
+		return nil, actool.Errorf(locale.Text(t.language, "foothold not found: ") + fmt.Sprint(id)), true
+	}
+	if f.AssetID > 0 {
+		ok, reason, err := footholdDB.FootholdScopeCheck(t.taskID, f.AssetID)
+		if err != nil {
+			return nil, actool.Errorf(err.Error()), true
+		}
+		if !ok {
+			return nil, actool.Errorf(locale.Text(t.language, "refused: ") + reason), true
+		}
+	}
+	return f, actool.Result{}, false
+}
+
 // footholdTools returns the registry tools; nil when no store is injected.
 func (t *ToolSet) footholdTools() []actool.CoreTool {
 	if footholdDB == nil {
@@ -290,15 +317,9 @@ func (t *ToolSet) footholdUse() actool.CoreTool {
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(locale.Text(t.language, "invalid arguments: ") + err.Error()), nil
 			}
-			if t.taskID <= 0 {
-				return actool.Errorf(locale.Text(t.language, "foothold_use requires task context")), nil
-			}
-			f, err := footholdDB.GetFoothold(a.ID)
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			if f == nil {
-				return actool.Errorf(locale.Text(t.language, "foothold not found: ") + fmt.Sprint(a.ID)), nil
+			f, res, bad := t.footholdRowInScope(a.ID)
+			if bad {
+				return res, nil
 			}
 			switch f.Status {
 			case db.FootholdActive, db.FootholdDormant:
@@ -306,15 +327,6 @@ func (t *ToolSet) footholdUse() actool.CoreTool {
 				return actool.Errorf(locale.Text(t.language, "foothold is pending (never beat); wait for the first heartbeat or probe it first")), nil
 			default:
 				return actool.Errorf(locale.Text(t.language, "foothold is not usable in status ") + f.Status), nil
-			}
-			if f.AssetID > 0 {
-				ok, reason, sErr := footholdDB.FootholdScopeCheck(t.taskID, f.AssetID)
-				if sErr != nil {
-					return actool.Errorf(sErr.Error()), nil
-				}
-				if !ok {
-					return actool.Errorf(locale.Text(t.language, "refused: ") + reason), nil
-				}
 			}
 			if footholdTunnels == nil {
 				return actool.Errorf(locale.Text(t.language, "tunnel manager is not enabled on this server")), nil
@@ -337,7 +349,7 @@ func (t *ToolSet) footholdUse() actool.CoreTool {
 func (t *ToolSet) footholdUpdate() actool.CoreTool {
 	return writeTool(
 		"foothold_update",
-		locale.Text(t.language, "Patch an existing foothold's metadata after gaining more information: new privilege level, container isolation or escape surface, credential reach, additional capabilities, reachable networks, identity traits, observed ATT&CK techniques, or a better purge script. Only supplied fields change, and the row is re-graded immediately (tier, red/blue score, phase). Use it instead of registering a duplicate row."),
+		locale.Text(t.language, "Patch an existing foothold's metadata after gaining more information: new privilege level, container isolation or escape surface, credential reach, additional capabilities, reachable networks, identity traits, observed ATT&CK techniques, or a better purge script. Only supplied fields change, and the row is re-graded immediately (tier, red/blue score, phase). Use it instead of registering a duplicate row. The row's asset must be in this task's scope; out-of-scope writes are refused."),
 		obj(map[string]any{
 			"id":               intp(locale.Text(t.language, "Foothold id")),
 			"host":             str(locale.Text(t.language, "New reachable host")),
@@ -402,6 +414,9 @@ func (t *ToolSet) footholdUpdate() actool.CoreTool {
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(locale.Text(t.language, "invalid arguments: ") + err.Error()), nil
 			}
+			if _, res, bad := t.footholdRowInScope(a.ID); bad {
+				return res, nil
+			}
 			f, err := footholdDB.UpdateFoothold(a.ID, db.FootholdInput{
 				Host: a.Host, IP: a.IP, Port: a.Port, Hostname: a.Hostname, OS: a.OS,
 				Arch: a.Arch, AccessUser: a.AccessUser, AuthRef: a.AuthRef,
@@ -448,7 +463,7 @@ func (t *ToolSet) footholdUpdate() actool.CoreTool {
 func (t *ToolSet) footholdAppraise() actool.CoreTool {
 	return writeTool(
 		"foothold_appraise",
-		locale.Text(t.language, "Re-grade one foothold after new facts (privilege, container escape, credential reach, extra networks, observed techniques) and return its battle-damage assessment: tier T0-T4, red-side value score, blue-side exposure score, the phase reached, the ATT&CK techniques with their evidence field, and any operator appraisal narrative already on file. The grade is derived from the ledger by deterministic rules — nothing here probes the target."),
+		locale.Text(t.language, "Re-grade one foothold after new facts (privilege, container escape, credential reach, extra networks, observed techniques) and return its battle-damage assessment: tier T0-T4, red-side value score, blue-side exposure score, the phase reached, the ATT&CK techniques with their evidence field, and any operator appraisal narrative already on file. The grade is derived from the ledger by deterministic rules — nothing here probes the target. The row's asset must be in this task's scope; out-of-scope writes are refused."),
 		obj(map[string]any{
 			"id": intp(locale.Text(t.language, "Foothold id")),
 		}, "id"),
@@ -461,6 +476,9 @@ func (t *ToolSet) footholdAppraise() actool.CoreTool {
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(locale.Text(t.language, "invalid arguments: ") + err.Error()), nil
+			}
+			if _, res, bad := t.footholdRowInScope(a.ID); bad {
+				return res, nil
 			}
 			f, err := foothold.ApplyRulesGrade(footholdDB, a.ID)
 			if err != nil {
@@ -487,7 +505,7 @@ func (t *ToolSet) footholdAppraise() actool.CoreTool {
 func (t *ToolSet) footholdProbe() actool.CoreTool {
 	return writeTool(
 		"foothold_probe",
-		locale.Text(t.language, "Run one heartbeat now instead of waiting for the sweeper: a bounded liveness check over the row's beat protocol (ssh banner/auth, HTTP, TCP, or beacon). Records the observation, advances the status state machine and re-grades on a status change. Use it after registering a row so foothold_use does not have to wait for the first sweep."),
+		locale.Text(t.language, "Run one heartbeat now instead of waiting for the sweeper: a bounded liveness check over the row's beat protocol (ssh banner/auth, HTTP, TCP, or beacon). Records the observation, advances the status state machine and re-grades on a status change. Use it after registering a row so foothold_use does not have to wait for the first sweep. The row's asset must be in this task's scope; out-of-scope writes are refused."),
 		obj(map[string]any{
 			"id": intp(locale.Text(t.language, "Foothold id from foothold_list")),
 		}, "id"),
@@ -501,16 +519,13 @@ func (t *ToolSet) footholdProbe() actool.CoreTool {
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(locale.Text(t.language, "invalid arguments: ") + err.Error()), nil
 			}
-			f, err := footholdDB.GetFoothold(a.ID)
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			if f == nil {
-				return actool.Errorf(locale.Text(t.language, "foothold not found: ") + fmt.Sprint(a.ID)), nil
+			f, res, bad := t.footholdRowInScope(a.ID)
+			if bad {
+				return res, nil
 			}
 			p := foothold.NewProber()
-			res := p.Probe(ctx, foothold.TargetFromFoothold(*f))
-			updated, err := footholdDB.RecordFootholdBeat(f.ID, res.OK, res.LatencyMS, res.Detail)
+			probeRes := p.Probe(ctx, foothold.TargetFromFoothold(*f))
+			updated, err := footholdDB.RecordFootholdBeat(f.ID, probeRes.OK, probeRes.LatencyMS, probeRes.Detail)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -520,7 +535,7 @@ func (t *ToolSet) footholdProbe() actool.CoreTool {
 				}
 			}
 			return jsonResult(map[string]any{
-				"ok": res.OK, "latency_ms": res.LatencyMS, "detail": res.Detail,
+				"ok": probeRes.OK, "latency_ms": probeRes.LatencyMS, "detail": probeRes.Detail,
 				"foothold": updated,
 				"hint":     locale.Text(t.language, "A successful probe moves a pending row to active so foothold_use can start an egress tunnel; repeated failures move it to dormant, then lost."),
 			})
@@ -552,7 +567,7 @@ func (t *ToolSet) footholdTunnelStop() actool.CoreTool {
 func (t *ToolSet) footholdRevoke() actool.CoreTool {
 	return writeTool(
 		"foothold_revoke",
-		locale.Text(t.language, "Take a foothold out of service without running its purge script: stops any tunnel through it and marks the row revoked. Use this when the access is no longer needed or the host may be burned; prefer foothold_purge when an artefact was actually installed, because revoke does not remove anything from the target."),
+		locale.Text(t.language, "Take a foothold out of service without running its purge script: stops any tunnel through it and marks the row revoked. Use this when the access is no longer needed or the host may be burned; prefer foothold_purge when an artefact was actually installed, because revoke does not remove anything from the target. The row's asset must be in this task's scope; out-of-scope writes are refused."),
 		obj(map[string]any{
 			"id": intp(locale.Text(t.language, "Foothold id")),
 		}, "id"),
@@ -566,12 +581,8 @@ func (t *ToolSet) footholdRevoke() actool.CoreTool {
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(locale.Text(t.language, "invalid arguments: ") + err.Error()), nil
 			}
-			current, err := footholdDB.GetFoothold(a.ID)
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			if current == nil {
-				return actool.Errorf(locale.Text(t.language, "foothold not found: ") + fmt.Sprint(a.ID)), nil
+			if _, res, bad := t.footholdRowInScope(a.ID); bad {
+				return res, nil
 			}
 			stopped := 0
 			if footholdTunnels != nil {

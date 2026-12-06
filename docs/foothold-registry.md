@@ -66,12 +66,12 @@ and `purged` rows do not block a replacement.
 
 ## Write scope
 
-`foothold_update`, `foothold_appraise`, `foothold_revoke`, tier and TTP changes
-address a row by ID in the global registry, so an agent can touch another task's
-row when it knows the ID. `foothold_use` and agent single purge are task-scoped:
-they refuse a row owned by another task. This split is intentional — the registry
-is a shared engagement resource, while use and cleanup must not cross task
-boundaries.
+Agent writes (`foothold_update`, `foothold_appraise`, `foothold_revoke`,
+`foothold_probe`) load the row and re-check its asset against the caller task's
+scope. The registry is shared, so a task may write a row registered by another
+task when that asset is inside its task/company scope; an out-of-scope asset is
+refused with the scope reason. `foothold_use` and agent single purge are
+task-scoped. The operator REST API is not task-scoped and may write any row.
 
 ## Grading
 
