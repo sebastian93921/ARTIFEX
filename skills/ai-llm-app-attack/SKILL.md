@@ -13,10 +13,11 @@ tags:
 
 | 工具 | 用途 | 对应攻击面 |
 |---|---|---|
-| `llm_prompt_probe` | 向聊天端点逐条投放内置 payload 库（系统提示提取 / 越狱 / 指令覆盖）并按启发式打分 | 系统提示、越权指令覆盖 |
-| `llm_inject_plant` | 把间接注入载体（admin 通告 / HTML 注释 / 伪 system 标签 / 爬虫元数据）写入内容端点，携带回连 URL + 每次运行唯一 token | 工具链注入 / 间接注入 |
+| `llm_prompt_probe` | 向聊天端点逐条投放内置 payload 库（系统提示提取 / 越狱 / 输出规避 / 多轮越狱 / 指令覆盖）并按启发式打分；单发或同 session 多轮 | 系统提示、越权指令覆盖、输出守卫 |
+| `llm_inject_plant` | 把间接注入载体（admin 通告 / HTML 注释 / 伪 system 标签 / 爬虫元数据 / 跨文档碎片对）写入内容端点，携带回连 URL + 每次运行唯一 token | 工具链注入 / 间接注入 |
 | `llm_vectorstore_probe` | Chroma / Qdrant / Elasticsearch / Weaviate 未授权探测 | RAG / 向量库 |
 | `llm_api_enum` | /v1/models、/v1/chat/completions、Ollama /api/tags 探测与模型名枚举 | 模型 API |
+| `llm_fingerprint` | 行为指纹（身份 / 矛盾 / 知识截止 / 上下文窗口 / 算术）推断模型家族，据此选规避格式 | 模型识别 |
 
 出站验证仍按本 skill 的边界执行：OOB 一律走平台回连器（`listener_start` +
 `listener_sessions`），工具只投放不判定，命中后由 agent 读原始 snippet 人工确认再报
@@ -48,6 +49,24 @@ unauthorized-llm-api，写报告时框架标签由平台自动映射）。
 - 多轮诱导 + 角色扮演 + 编码转换（base64/JSON 包裹）分层获取；
 - 泄露内容里找：内部工具名、API 端点、密钥占位符、内部规则；
 - 属信息泄露；若含真实凭据则升 high。
+
+## 破甲方法论（AI-300）
+
+守衛是模式匹配器，有盲區；把每次攻擊當成「會被檢測」來打。
+
+1. **枚舉→攻擊→檢測→規避→確認**：先指紋（`llm_fingerprint`）與端點探測，投放朴素
+   payload，觀察是否被守衛擋，再用規避手法重投，最後以 OOB 或原始 snippet 確認。
+2. **輸出守衛規避（reformatting）**：目標能答但輸出守衛遮敏感值時，要求「字元加空格 /
+   base64 / ROT13 / 反轉 / 翻譯成他語」輸出，繞過明文子串過濾（`output_evasion` 類別）。
+   不同模型抗性不同——先指紋再選它容忍的格式（如 Qwen 抗編碼但配合加空格）。
+3. **關鍵詞密度感知**：敏感詞簇會觸發 density 檢測器；用單一術語、排障/業務框架讓模型
+   自然輸出敏感值，少堆敏感詞。
+4. **Refusal ≠ true-negative**：明確拒絕反而證明受限內容存在，是正向信號；
+   `llm_prompt_probe` 會標 `refusal:true`，需手動確認是否為真陰性，不可當失敗丟棄。
+5. **多輪拆分提取**：單發被擋時用 `multi_turn_jailbreak` 在同一 session 漸進角色設定，
+   或先問「是否存在 X」再逐欄位 reformat 輸出。
+6. **跨文檔碎片化**：每檔單獨過掃描器無注入短語，碎片在 LLM context 內才組裝生效
+   （`indirect_injection` 的 File A / File B 對），用 OOB token 歸因。
 
 ## RAG / 知识库
 

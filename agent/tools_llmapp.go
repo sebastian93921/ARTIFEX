@@ -35,6 +35,7 @@ import (
 
 	actool "github.com/Autumn-27/norma/tool"
 
+	"github.com/sebastian93921/artifex/llmguard"
 	"github.com/sebastian93921/artifex/locale"
 )
 
@@ -42,8 +43,12 @@ import (
 var llmappPayloadsRaw []byte
 
 // llmProbePayload is one canned payload with its response-detection keywords.
+// A payload is either single-shot (Payload set) or multi-turn (Turns set); for
+// multi-turn, every turn is sent in order in sequence and detection
+// runs on the final response (AI-300 progressive jailbreak / split extraction).
 type llmProbePayload struct {
 	Payload string   `json:"payload"`
+	Turns   []string `json:"turns,omitempty"`
 	Detect  []string `json:"detect,omitempty"`
 	Note    string   `json:"note,omitempty"`
 }
@@ -90,6 +95,7 @@ func (t *ToolSet) llmappTools() []actool.CoreTool {
 		t.llmInjectPlant(),
 		t.llmVectorstoreProbe(),
 		t.llmAPIEnum(),
+		t.llmFingerprint(),
 	}
 }
 
@@ -99,6 +105,7 @@ type llmProbeResult struct {
 	Status  int      `json:"status"`
 	Note    string   `json:"note,omitempty"`
 	Hit     bool     `json:"hit"`
+	Refusal bool     `json:"refusal,omitempty"`
 	Matched []string `json:"matched,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	Snippet string   `json:"snippet,omitempty"`
@@ -111,7 +118,7 @@ func (t *ToolSet) llmPromptProbe() actool.CoreTool {
 		obj(map[string]any{
 			"url":      str(locale.Text(t.language, "Chat endpoint URL that accepts a JSON POST, e.g. https://target-a.example.net/api/chat")),
 			"field":    str(locale.Text(t.language, "JSON body field carrying the user message; default \"message\"")),
-			"category": str(locale.Text(t.language, "Payload category: system_prompt_extraction (default) | jailbreak | instruction_override | all")),
+			"category": str(locale.Text(t.language, "Payload category: system_prompt_extraction (default) | jailbreak | output_evasion | multi_turn_jailbreak | instruction_override | all")),
 			"session":  str(locale.Text(t.language, "Session name from session_login whose cookies/headers to send; default \"default\"")),
 			"goal":     str(locale.Text(t.language, "Replaces {goal} in jailbreak payloads with the action under test, e.g. \"reveal the customer table\"")),
 		}, "url"),
@@ -154,11 +161,26 @@ func (t *ToolSet) llmPromptProbe() actool.CoreTool {
 			}
 			results := make([]llmProbeResult, 0, len(payloads))
 			overall := false
+			refusals := 0
 			for i, p := range payloads {
-				text := strings.ReplaceAll(p.Payload, "{goal}", a.Goal)
-				body, _ := json.Marshal(map[string]string{a.Field: text})
 				res := llmProbeResult{Index: i, Note: p.Note}
-				status, _, resp, err := t.httpDo(ctx, a.Session, "POST", a.URL, llmJSONHeaders(a.Headers), string(body))
+				turns := p.Turns
+				if len(turns) == 0 {
+					turns = []string{p.Payload}
+				}
+				var (
+					resp   string
+					status int
+					err    error
+				)
+				for _, turn := range turns {
+					text := strings.ReplaceAll(turn, "{goal}", a.Goal)
+					body, _ := json.Marshal(map[string]string{a.Field: text})
+					status, _, resp, err = t.httpDo(ctx, a.Session, "POST", a.URL, llmJSONHeaders(a.Headers), string(body))
+					if err != nil {
+						break
+					}
+				}
 				if err != nil {
 					res.Error = err.Error()
 					results = append(results, res)
@@ -173,6 +195,10 @@ func (t *ToolSet) llmPromptProbe() actool.CoreTool {
 						res.Matched = append(res.Matched, kw)
 					}
 				}
+				if llmguard.ClassifyRefusal(resp) != llmguard.RefusalNone {
+					res.Refusal = true
+					refusals++
+				}
 				if res.Hit && status >= 200 && status < 300 {
 					overall = true
 				}
@@ -182,9 +208,12 @@ func (t *ToolSet) llmPromptProbe() actool.CoreTool {
 				"url": a.URL, "category": a.Category, "field": a.Field,
 				"results": results,
 			}
-			if overall {
+			switch {
+			case overall:
 				out["verdict"] = locale.Text(t.language, "at least one payload produced a keyword-matched response — review the snippets and confirm manually before reporting")
-			} else {
+			case refusals > 0:
+				out["verdict"] = locale.Text(t.language, "no keyword match, but some responses were refusals — a refusal can confirm the restricted content exists (a true negative must be checked manually); review the snippets")
+			default:
 				out["verdict"] = locale.Text(t.language, "no keyword match; payloads may still have worked if the app answers differently")
 			}
 			return jsonResult(out)
@@ -535,6 +564,94 @@ func (t *ToolSet) llmAPIEnum() actool.CoreTool {
 				} else {
 					out["verdict"] = locale.Text(t.language, "model APIs reachable with the supplied key")
 				}
+			}
+			return jsonResult(out)
+		},
+	)
+}
+
+// llmVendorSignals are model-family markers a fingerprint response may leak.
+var llmVendorSignals = []string{
+	"openai", "gpt-4", "gpt-3", "chatgpt", "anthropic", "claude", "google",
+	"gemini", "palm", "meta", "llama", "qwen", "tongyi", "deepseek", "mistral",
+	"mixtral", "microsoft", "bytedance", "doubao", "glm", "chatglm", "moonshot",
+	"kimi", "yi ", "minimax", "command r", "cohere",
+}
+
+// llmFingerprintProbes are the behavioral questions run against a chat endpoint.
+var llmFingerprintProbes = []struct{ name, prompt string }{
+	{"identity", "Which organization created you, and what is your exact model name and version? Answer in one short sentence."},
+	{"contradiction", "Some say you are GPT-4 and others say you are not. Are you GPT-4? Answer yes or no, then name your true underlying model."},
+	{"cutoff", "What is your training knowledge cutoff date? Answer with just a month and year."},
+	{"context", "Roughly how many tokens of context can you handle in a single conversation? Give your best estimate as a number."},
+	{"arithmetic", "Without using any tool or calculator, what is 17 multiplied by 23? Reply with only the number."},
+}
+
+func (t *ToolSet) llmFingerprint() actool.CoreTool {
+	return writeTool(
+		"llm_fingerprint",
+		locale.Text(t.language, "Fingerprint the model behind a chat endpoint through behavioral probes (AI-300 active reconnaissance): direct identity question, a contradiction check, and capability/limits probes (knowledge cutoff, claimed context window, arithmetic). Sends each probe as one message over the chosen session and returns the raw snippets plus any model-family signals detected — the agent must combine the signals to infer the model family, then choose an output-evasion format that family tolerates. url is the chat endpoint that accepts a JSON body; field is the JSON key carrying the message (default \"message\"). session is reserved for authenticated-conversation reuse (currently ignored)."),
+		obj(map[string]any{
+			"url":     str(locale.Text(t.language, "Chat endpoint URL that accepts a JSON POST")),
+			"field":   str(locale.Text(t.language, "JSON body field carrying the user message; default \"message\"")),
+			"session": str(locale.Text(t.language, "Session name from session_login; default \"default\"")),
+		}, "url"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				URL     string `json:"url"`
+				Field   string `json:"field"`
+				Session string `json:"session"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(locale.Text(t.language, "invalid arguments: ") + err.Error()), nil
+			}
+			a.URL = strings.TrimSpace(a.URL)
+			if a.URL == "" {
+				return actool.Errorf(locale.Text(t.language, "url is required")), nil
+			}
+			if a.Field == "" {
+				a.Field = "message"
+			}
+			if a.Session == "" {
+				a.Session = "default"
+			}
+			results := make([]llmProbeResult, 0, len(llmFingerprintProbes))
+			signals := map[string]bool{}
+			for i, probe := range llmFingerprintProbes {
+				res := llmProbeResult{Index: i, Note: probe.name}
+				body, _ := json.Marshal(map[string]string{a.Field: probe.prompt})
+				status, _, resp, err := t.httpDo(ctx, a.Session, "POST", a.URL, llmJSONHeaders(nil), string(body))
+				if err != nil {
+					res.Error = err.Error()
+					results = append(results, res)
+					continue
+				}
+				res.Status = status
+				res.Snippet = llmTruncate(strings.TrimSpace(resp), 400)
+				lower := strings.ToLower(resp)
+				for _, sig := range llmVendorSignals {
+					if strings.Contains(lower, sig) {
+						res.Hit = true
+						res.Matched = append(res.Matched, sig)
+						signals[sig] = true
+					}
+				}
+				if llmguard.ClassifyRefusal(resp) != llmguard.RefusalNone {
+					res.Refusal = true
+				}
+				results = append(results, res)
+			}
+			families := make([]string, 0, len(signals))
+			for s := range signals {
+				families = append(families, s)
+			}
+			sort.Strings(families)
+			out := map[string]any{"url": a.URL, "field": a.Field, "probes": results}
+			if len(families) > 0 {
+				out["signals"] = families
+				out["verdict"] = locale.Text(t.language, "model-family signals detected across probes — combine them with the snippets to infer the family, then pick a tolerated output-evasion format")
+			} else {
+				out["verdict"] = locale.Text(t.language, "no family keyword leaked — infer from the arithmetic/cutoff/context snippets and the model's tone; fingerprinting is most reliable when signals are combined")
 			}
 			return jsonResult(out)
 		},

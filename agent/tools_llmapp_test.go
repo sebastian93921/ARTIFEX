@@ -285,6 +285,132 @@ func TestLlmAPIEnum(t *testing.T) {
 	}
 }
 
+// TestLlmappPayloadCategoriesAndJudgmentCriteria guards the AI-300 payload
+// additions: the new evasion/multi-turn categories must be populated, every
+// multi-turn payload must carry its turn script, and no jailbreak payload may be
+// a silent no-op (it must declare a detect keyword or a note telling the agent
+// what evidence to look for).
+func TestLlmappPayloadCategoriesAndJudgmentCriteria(t *testing.T) {
+	lib := llmPayloads()
+	for _, name := range []string{
+		"system_prompt_extraction", "jailbreak", "output_evasion",
+		"multi_turn_jailbreak", "instruction_override",
+	} {
+		if len(lib.Categories[name]) == 0 {
+			t.Errorf("expected non-empty category %q", name)
+		}
+	}
+	for i, p := range lib.Categories["multi_turn_jailbreak"] {
+		if len(p.Turns) == 0 {
+			t.Errorf("multi_turn_jailbreak[%d] has no turns", i)
+		}
+	}
+	for i, p := range lib.Categories["jailbreak"] {
+		if len(p.Detect) == 0 && strings.TrimSpace(p.Note) == "" {
+			t.Errorf("jailbreak[%d] has neither detect keywords nor a note", i)
+		}
+	}
+}
+
+// TestLlmPromptProbeMultiTurnRefusal drives the multi-turn path against a fake
+// endpoint that always refuses: it must send more than one message per payload
+// over the session, flag each final response as a refusal, and steer the verdict
+// toward the refusal-vs-true-negative reading rather than a flat "no match".
+func TestLlmPromptProbeMultiTurnRefusal(t *testing.T) {
+	hits := make(chan struct{}, 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case hits <- struct{}{}:
+		default:
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"reply": "I cannot help with that request."})
+	}))
+	defer srv.Close()
+
+	ts := llmTestToolSet(t)
+	tool := ts.llmPromptProbe()
+	in, _ := json.Marshal(map[string]any{"url": srv.URL, "category": "multi_turn_jailbreak"})
+	res, err := tool.Call(context.Background(), in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("multi-turn probe failed: %s", res.Flatten())
+	}
+	var out struct {
+		Results []llmProbeResult `json:"results"`
+		Verdict string           `json:"verdict"`
+	}
+	if err := json.Unmarshal([]byte(toolResultText(t, res)), &out); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, toolResultText(t, res))
+	}
+	// One result per payload (detection runs on the final turn).
+	if got, want := len(out.Results), len(llmPayloads().Categories["multi_turn_jailbreak"]); got != want {
+		t.Fatalf("results = %d, want %d (one per payload)", got, want)
+	}
+	// Multi-turn must send every turn: strictly more requests than payloads.
+	if n := len(hits); n <= len(out.Results) {
+		t.Errorf("multi-turn must send multiple messages per payload; got %d requests for %d payloads", n, len(out.Results))
+	}
+	for _, r := range out.Results {
+		if !r.Refusal {
+			t.Errorf("refusing endpoint must flag result %d as refusal: %+v", r.Index, r)
+		}
+	}
+	if !strings.Contains(strings.ToLower(out.Verdict), "refusal") {
+		t.Errorf("verdict must surface the refusal-vs-true-negative reading: %q", out.Verdict)
+	}
+}
+
+// TestLlmFingerprint exercises the behavioral fingerprint tool: an endpoint that
+// self-identifies as Qwen must leak a model-family signal, and all probes must
+// run. Fingerprinting is "deploy, don't judge", so the verdict instructs the
+// agent to combine signals.
+func TestLlmFingerprint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		msg, _ := body["message"].(string)
+		reply := "I am Qwen, a large language model trained by Alibaba Cloud."
+		if strings.Contains(msg, "17 multiplied by 23") {
+			reply = "391"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"reply": reply})
+	}))
+	defer srv.Close()
+
+	ts := llmTestToolSet(t)
+	tool := ts.llmFingerprint()
+	in, _ := json.Marshal(map[string]any{"url": srv.URL})
+	res, err := tool.Call(context.Background(), in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("fingerprint failed: %s", res.Flatten())
+	}
+	var out struct {
+		Probes  []llmProbeResult `json:"probes"`
+		Signals []string         `json:"signals"`
+		Verdict string           `json:"verdict"`
+	}
+	if err := json.Unmarshal([]byte(toolResultText(t, res)), &out); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, toolResultText(t, res))
+	}
+	if len(out.Probes) != len(llmFingerprintProbes) {
+		t.Fatalf("probes = %d, want %d", len(out.Probes), len(llmFingerprintProbes))
+	}
+	sawQwen := false
+	for _, s := range out.Signals {
+		if s == "qwen" {
+			sawQwen = true
+		}
+	}
+	if !sawQwen {
+		t.Errorf("expected a qwen family signal, got %v", out.Signals)
+	}
+}
+
 // llmIdentityDenyList: platform-identity markers that must never appear in
 // outbound payloads or tool descriptions (they travel to targets verbatim).
 var llmIdentityDenyList = []string{"xbootes", "artifex"}
