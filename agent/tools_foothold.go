@@ -90,14 +90,6 @@ func (t *ToolSet) footholdGate() (actool.Result, bool) {
 	return actool.Result{}, false
 }
 
-// footholdProxyURL returns the socks5 URL of this task's egress tunnel, if any.
-func (t *ToolSet) footholdProxyURL() string {
-	if t.taskID <= 0 || footholdTunnels == nil {
-		return ""
-	}
-	return footholdTunnels.ProxyFor(t.taskID)
-}
-
 // footholdTools returns the registry tools; nil when no store is injected.
 func (t *ToolSet) footholdTools() []actool.CoreTool {
 	if footholdDB == nil {
