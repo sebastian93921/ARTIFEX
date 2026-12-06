@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sebastian93921/artifex/intercept"
 	"github.com/Autumn-27/norma/hook"
+	"github.com/sebastian93921/artifex/intercept"
 )
 
 // AuditEntry records one gated tool call.
@@ -28,6 +28,27 @@ type AuditEntry struct {
 	Command string `json:"command,omitempty"`
 }
 
+var (
+	autoMu            sync.RWMutex
+	autoApproveGlobal AutoApproveFunc
+)
+
+// SetAutoApprove installs the process-wide automated approval decision. It is
+// consulted for ask decisions only and is read on every call so turning the
+// feature off takes effect immediately for running agents. Nil restores
+// human-in-the-loop behaviour.
+func SetAutoApprove(fn AutoApproveFunc) {
+	autoMu.Lock()
+	autoApproveGlobal = fn
+	autoMu.Unlock()
+}
+
+// AutoApproveFunc decides whether an "ask" decision may proceed without a human.
+// It is consulted ONLY for ask (never for deny), so an operator switch can
+// automate approvals without weakening the hard boundaries. The returned reason
+// is written to the audit log.
+type AutoApproveFunc func(ctx context.Context, tool string, input json.RawMessage) (allow bool, reason string)
+
 // Guard enforces the side-effect policy via agent-core hooks.
 type Guard struct {
 	mu          sync.Mutex
@@ -35,6 +56,9 @@ type Guard struct {
 	attrib      map[string]int // failure attribution counts (Observer / G5)
 	reg         *hook.Registry
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
+
+	autoMu      sync.RWMutex
+	autoApprove AutoApproveFunc // optional; nil = every ask waits for a human
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest
@@ -54,6 +78,30 @@ func newGuard(ic *intercept.Interceptor) *Guard {
 
 // Hooks returns the hook registry to attach to an agent session.
 func (g *Guard) Hooks() *hook.Registry { return g.reg }
+
+// SetAutoApprove installs (or clears) the automated approval decision. It is
+// read on every ask, so turning full-auto-red-team off takes effect immediately
+// for running agents. Passing nil restores the human-in-the-loop default.
+func (g *Guard) SetAutoApprove(fn AutoApproveFunc) {
+	g.autoMu.Lock()
+	g.autoApprove = fn
+	g.autoMu.Unlock()
+}
+
+func (g *Guard) autoApproveDecision(ctx context.Context, tool string, input json.RawMessage) (bool, string) {
+	g.autoMu.RLock()
+	fn := g.autoApprove
+	g.autoMu.RUnlock()
+	if fn == nil {
+		autoMu.RLock()
+		fn = autoApproveGlobal
+		autoMu.RUnlock()
+	}
+	if fn == nil {
+		return false, ""
+	}
+	return fn(ctx, tool, input)
+}
 
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	// Extract the shell-command surface for the audit log: Bash + the interactive-shell
@@ -115,6 +163,15 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 		// and makes execOne complete fast, reducing the race against drainSynthetic.
 		if ctx.Err() != nil {
 			return g.block(ev.ToolName, systemBlockMessage(locale.Text(locale.FromContext(ctx), "Work was cancelled; platform security controls blocked execution")), "")
+		}
+		// Full-auto-red-team (opt-in, default off): an ask may be auto-approved
+		// WITHOUT a human, but only after the invariant hook and a deny match have
+		// had their say above. The decision function owns the whitelist.
+		if allow, reason := g.autoApproveDecision(ctx, ev.ToolName, ev.Input); allow {
+			convID := intercept.ConvIDFromContext(ctx)
+			g.interceptor.Log(ctx, convID, dec, ev.ToolName, ev.Input, "allowed(auto_redteam)")
+			g.record(ev.ToolName, "allow", "auto_redteam: "+reason, "")
+			return hook.Result{}
 		}
 		convID := intercept.ConvIDFromContext(ctx)
 		if !g.interceptor.HandleAsk(ctx, convID, dec, ev.ToolName, ev.Input) {

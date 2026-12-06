@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sebastian93921/artifex/db"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/sebastian93921/artifex/db"
 )
 
 // assetInterceptCandidates extracts domain/IP/URL candidates from an asset insertion.
@@ -643,7 +643,7 @@ func splitLines(s string) []string {
 
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		// Keep list_findings so workers can check existing confirmed findings before reporting duplicates.
 		t.listFindings(),
 		t.addFinding(), t.recordFact(),
@@ -659,11 +659,14 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Keep list_facts/list_companies/list_worker_traces with planner/main: workers
 		// execute and record one intent, while broader context review belongs to planning.
 	}
+	// Foothold registry: workers can reuse an existing exit node instead of
+	// building new infrastructure; write tools stay gated by the setting.
+	return append(tools, t.footholdTools()...)
 }
 
 // MainAgentTools returns the human-interface tool set.
 func (t *ToolSet) MainAgentTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
@@ -680,6 +683,9 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// list_untested_assets supports type-filtered, paginated inspection for additional testing decisions.
 		t.listUntestedAssets(),
 	}
+	// Foothold registry: the chat/main agent can inspect and clean up footholds
+	// after an engagement; write tools stay gated by the setting.
+	return append(tools, t.footholdTools()...)
 }
 
 // AllDomainTools returns the union of all domain tools across all agent types,

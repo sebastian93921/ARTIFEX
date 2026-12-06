@@ -2070,7 +2070,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
@@ -2090,4 +2090,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// list_untested_assets supports type-filtered, paginated inspection to decide on further testing.
 		t.listUntestedAssets(),
 	}
+	// Foothold registry lets the planner choose an existing exit node instead of
+	// building new infrastructure; write tools stay gated by the setting.
+	return append(tools, t.footholdTools()...)
 }
