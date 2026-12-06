@@ -199,8 +199,6 @@ package_binary() {
   mkdir -p "$package_root/adapters/agent"
   cp adapters/agent/package.json adapters/agent/package-lock.json adapters/agent/README.md adapters/agent/pi-extension.js "$package_root/adapters/agent/"
   cp -R adapters/agent/src adapters/agent/test "$package_root/adapters/agent/"
-  mkdir -p "$package_root/log"
-  cp log/changelog-*.md "$package_root/log/"
   (cd "$ARTIFEX_PACKAGE_DIR" && zip -q -r -9 "$(basename "$archive")" "$(basename "$package_root")")
   rm -rf "$package_root"
   ok "$(msg "Release archive: $archive" "릴리스 압축 파일: $archive")"
