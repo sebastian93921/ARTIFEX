@@ -81,3 +81,17 @@
 - 真實 provider 拒答措辭抽樣校準 `ClassifyRefusal`（建議納入 staging e2e）。
 - 多輪 + OOB 跨文檔碎片對的實地端到端驗證（需真實 AI 目標靶場）。
 - 可選：將本測試資產接入 CI（倉庫現無 Makefile，依賴 `go test ./...` 與 `.pre-commit-config.yaml`）。
+
+## 附錄 — ARTIFEX 移植分支實跑記錄
+
+> 上述 §3.2 的數字來自上游原始實作（含 A 線 guard 集成測試）。本附錄記錄本移植分支（不含 A 線）的實際執行結果。
+
+| 級別 | 命令 | 結果 |
+|---|---|---|
+| 建置 | `go build ./...` | PASS（exit 0） |
+| 靜態 | `go vet ./agent/ ./llmguard/ ./db/` | PASS（exit 0） |
+| llmguard 套件 | `go test ./llmguard/` | PASS（ClassifyRefusal / 授權上下文 / Reframed 前綴穩定 / 對抗標記 / ReframeFor 變體選擇 / nil-空邊界 / 決策表） |
+| agent llmapp 定向 | `go test ./agent/ -run 'Llmapp\|LlmPromptProbe\|LlmInject\|LlmVectorstore\|LlmAPI\|LlmFingerprint'` | PASS：13 測試全綠（身份衛生 / echo 命中 / 壞類別拒絕 / 注入投放 token 與 form 模式 / 向量庫三態 / 模型 API 分類 / payload 類別與判據 / 多輪 refusal / 指紋命中 / 成本上界 / 類別 all 聚合 / 指紋無信號 / 空 url 邊界） |
+| agent 全量回歸 | `go test ./agent/` | PASS |
+
+移植差異：A 線（`guard.go` 重試接線、`engagementFraming`）未隨本輪移植；E1–E5、E7 對應測試隨之延後，E6/E8–E12 全部落地並綠。
