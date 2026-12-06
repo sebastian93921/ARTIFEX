@@ -217,6 +217,10 @@ func (s *Server) useFoothold(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, locale.Text(responseLanguage(w), "task_id is required"))
 		return
 	}
+	if f.Status != db.FootholdActive && f.Status != db.FootholdDormant {
+		writeErr(w, 400, locale.Text(responseLanguage(w), "foothold is not usable in status ")+f.Status)
+		return
+	}
 	if f.AssetID > 0 {
 		ok, reason, sErr := s.m.pg.FootholdScopeCheck(req.TaskID, f.AssetID)
 		if sErr != nil {

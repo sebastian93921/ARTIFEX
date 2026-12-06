@@ -18,9 +18,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/sebastian93921/artifex/agent"
+	"github.com/sebastian93921/artifex/db"
 )
 
 // Custom tool executors. Rows with system=false are dispatched by kind:
@@ -456,7 +457,7 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
-	if tr := s.httpProxyTransport(spec); tr != nil {
+	if tr := s.httpProxyTransport(ctx, spec); tr != nil {
 		client.Transport = tr
 	}
 	resp, err := client.Do(req)
@@ -472,13 +473,22 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 
 // httpProxyTransport builds a Transport for the http tool's proxy config, or nil
 // (direct). use_recording_proxy routes through the recording proxy + trusts its CA.
-func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
+// When neither is configured, an active foothold egress tunnel for this run is
+// used, so http_request/http_do inherit the compromised host's exit IP.
+func (s *Server) httpProxyTransport(ctx context.Context, spec httpExec) *http.Transport {
 	proxyStr := strings.TrimSpace(spec.Proxy)
 	var caFile string
 	if spec.UseRecordingProxy {
 		if addr := s.m.ProxyAddr(); addr != "" {
 			proxyStr = "http://" + addr
 			caFile = s.m.ProxyCACert()
+		}
+	}
+	if proxyStr == "" {
+		if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
+			if tun := agent.FootholdTunnels(); tun != nil {
+				proxyStr = strings.TrimSpace(tun.ProxyFor(ri.TaskID))
+			}
 		}
 	}
 	if proxyStr == "" {

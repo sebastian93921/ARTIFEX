@@ -6,6 +6,7 @@ package db
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,7 +82,7 @@ func TestFootholdRegistryLifecycle(t *testing.T) {
 			Host: "198.51.100.12", IP: "198.51.100.12", Port: 22,
 			AccessKind: "ssh", AccessUser: "ops", AuthRef: "/tmp/key",
 			Privilege: "root", PersistKind: "cron", PersistPath: "/var/tmp/.cache-sync",
-			PurgeScript:  "ssh -i /tmp/key ops@198.51.100.12 'crontab -l | grep -v cache-sync | crontab -'",
+			PurgeScript:  "ssh -i /tmp/key ops@198.51.100.12 'crontab -l | grep -v cache-sync | crontab -' # deadbeefdeadbeefdeadbeefdeadbeef",
 			MarkerToken:  "deadbeefdeadbeefdeadbeefdeadbeef",
 			Reachable:    []string{"198.51.100.0/24"},
 			Capabilities: []string{"lateral", "egress"},
@@ -158,6 +159,22 @@ func TestFootholdRegistryLifecycle(t *testing.T) {
 		}
 		if same.Privilege != "domain_admin" || same.Host != "198.51.100.12" {
 			t.Fatalf("empty patch changed the row: %+v", same)
+		}
+	})
+
+	t.Run("update refuses a purge script that loses the marker", func(t *testing.T) {
+		if _, err := d.UpdateFoothold(id, FootholdInput{PurgeScript: "rm -f /tmp/x"}); err == nil {
+			t.Fatal("update accepted a script without the existing marker token")
+		}
+		patched, err := d.UpdateFoothold(id, FootholdInput{PurgeScript: "rm -f /tmp/x # deadbeefdeadbeefdeadbeefdeadbeef"})
+		if err != nil || patched == nil {
+			t.Fatalf("marker-preserving patch: %+v err=%v", patched, err)
+		}
+		if !strings.Contains(patched.PurgeScript, "deadbeefdeadbeefdeadbeefdeadbeef") {
+			t.Fatalf("purge script not updated: %+v", patched)
+		}
+		if _, err := d.UpdateFoothold(id, FootholdInput{TTL: -time.Hour}); err == nil {
+			t.Fatal("update accepted a negative TTL")
 		}
 	})
 

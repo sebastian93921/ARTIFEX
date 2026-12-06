@@ -54,9 +54,9 @@ func RenderFootholdBrief(rows []db.Foothold, enabled bool, lang locale.Lang) str
 	var b strings.Builder
 	for _, f := range rows {
 		b.WriteString("- ")
-		b.WriteString("#" + fmt.Sprint(f.ID) + " " + f.Label)
+		b.WriteString("#" + fmt.Sprint(f.ID) + " " + sanitizeBrief(f.Label, 80))
 		if f.CompanyName != "" {
-			b.WriteString(" | customer=" + f.CompanyName)
+			b.WriteString(" | customer=" + sanitizeBrief(f.CompanyName, 60))
 		}
 		addr := f.Host
 		if addr == "" {
@@ -65,41 +65,41 @@ func RenderFootholdBrief(rows []db.Foothold, enabled bool, lang locale.Lang) str
 		if f.Port > 0 {
 			addr = fmt.Sprintf("%s:%d", addr, f.Port)
 		}
-		b.WriteString(" | " + addr)
-		b.WriteString(" | " + f.Status)
+		b.WriteString(" | " + sanitizeBrief(addr, 80))
+		b.WriteString(" | " + sanitizeBrief(f.Status, 20))
 		tier := f.Tier
 		if f.TierOverride != "" {
 			tier = f.TierOverride
 		}
 		if tier != "" {
-			b.WriteString(fmt.Sprintf(" tier=%s red=%d blue=%d", tier, f.RedScore, f.BlueScore))
+			b.WriteString(fmt.Sprintf(" tier=%s red=%d blue=%d", sanitizeBrief(tier, 4), f.RedScore, f.BlueScore))
 		}
 		if f.Stage != "" {
-			b.WriteString(" stage=" + f.Stage)
+			b.WriteString(" stage=" + sanitizeBrief(f.Stage, 32))
 		}
 		if f.LastSeen != nil {
 			b.WriteString(" last_seen=" + humanAge(time.Since(*f.LastSeen)))
 		}
 		if f.Privilege != "" && f.Privilege != "unknown" {
-			b.WriteString(" priv=" + f.Privilege)
+			b.WriteString(" priv=" + sanitizeBrief(f.Privilege, 20))
 		}
 		if len(f.Capabilities) > 0 {
-			b.WriteString(" caps=" + strings.Join(f.Capabilities, ","))
+			b.WriteString(" caps=" + sanitizeBrief(strings.Join(f.Capabilities, ","), 120))
 		}
 		if len(f.Reachable) > 0 {
-			b.WriteString(" nets=" + strings.Join(f.Reachable, ","))
+			b.WriteString(" nets=" + sanitizeBrief(strings.Join(f.Reachable, ","), 120))
 		}
 		if f.PersistKind != "" && f.PersistKind != "none" {
-			b.WriteString(" persist=" + f.PersistKind)
+			b.WriteString(" persist=" + sanitizeBrief(f.PersistKind, 20))
 		}
 		if ua, ok := f.Identity["ua"].(string); ok && ua != "" {
-			b.WriteString(" ua=" + truncateUA(ua))
+			b.WriteString(" ua=" + sanitizeBrief(ua, 48))
 		}
 		if ids := ttpIDs(f.TTPs); len(ids) > 0 {
-			b.WriteString(" ttps=" + strings.Join(ids, ","))
+			b.WriteString(" ttps=" + sanitizeBrief(strings.Join(ids, ","), 120))
 		}
 		if egress := egressLabel(f); egress != "" {
-			b.WriteString(" " + egress)
+			b.WriteString(" " + sanitizeBrief(egress, 20))
 		}
 		b.WriteString("\n")
 	}
@@ -141,10 +141,28 @@ func humanAge(d time.Duration) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-func truncateUA(ua string) string {
-	ua = strings.TrimSpace(ua)
-	if len(ua) > 48 {
-		return ua[:48] + "…"
+// sanitizeBrief keeps target/agent-controlled strings safe inside the system
+// prompt: control characters and newlines become spaces, runs collapse, and the
+// value is capped. The prompt block is data, never instructions.
+func sanitizeBrief(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
 	}
-	return ua
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r' || r == '	':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f:
+			// drop other control characters
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Join(strings.Fields(b.String()), " ")
+	if max > 0 && len(out) > max {
+		out = out[:max] + "…"
+	}
+	return out
 }

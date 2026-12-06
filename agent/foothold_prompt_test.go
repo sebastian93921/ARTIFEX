@@ -51,6 +51,18 @@ func TestRenderFootholdBriefCarriesReuseSignals(t *testing.T) {
 	}
 }
 
+func TestSanitizeBriefStripsControlChars(t *testing.T) {
+	if got := sanitizeBrief("a\nb\x01\tc  d", 20); got != "a b c d" {
+		t.Fatalf("sanitizeBrief = %q, want %q", got, "a b c d")
+	}
+	if got := sanitizeBrief("abcdefghij", 4); got != "abcd…" {
+		t.Fatalf("truncated sanitizeBrief = %q", got)
+	}
+	if got := sanitizeBrief("  ", 10); got != "" {
+		t.Fatalf("blank sanitizeBrief = %q", got)
+	}
+}
+
 func TestRenderFootholdBriefCapsRows(t *testing.T) {
 	var rows []db.Foothold
 	for i := int64(1); i <= 30; i++ {

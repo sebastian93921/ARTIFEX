@@ -46,7 +46,7 @@ func footholdEdgeRegister(t *testing.T, d *DB, taskID, assetID int64, label, hos
 		TaskID: taskID, AssetID: assetID, Label: label, Host: host, IP: host,
 		Port: 22, AccessKind: "ssh", AccessUser: "ops", AuthRef: "/tmp/key",
 		Privilege: "root", PersistKind: "ssh_key", PersistPath: "/home/ops/.ssh/authorized_keys",
-		PurgeScript:  "ssh ops@" + host + " 'sed -i /marker/d ~/.ssh/authorized_keys'",
+		PurgeScript:  "ssh ops@" + host + " 'sed -i /marker/d ~/.ssh/authorized_keys' # deadbeefdeadbeefdeadbeefdeadbeef",
 		MarkerToken:  "deadbeefdeadbeefdeadbeefdeadbeef",
 		Reachable:    []string{"198.51.100.0/24"},
 		Capabilities: []string{"lateral"},

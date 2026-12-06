@@ -23,6 +23,8 @@ func TestNextFootholdStatus(t *testing.T) {
 		{"ten failures are lost", FootholdDormant, false, 10, false, FootholdLost},
 		{"lost is sticky", FootholdLost, false, 11, false, FootholdLost},
 		{"ttl expiry wins", FootholdActive, true, 0, true, FootholdLost},
+		{"revoked stays revoked on success", FootholdRevoked, true, 0, false, FootholdRevoked},
+		{"purged stays purged on failure", FootholdPurged, false, 3, false, FootholdPurged},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
