@@ -37,6 +37,21 @@ func TestRenderTemplateHTTP(t *testing.T) {
 	}
 }
 
+func TestHTTPProxyTransportExplicit(t *testing.T) {
+	tr := (&Server{}).httpProxyTransport(context.Background(), httpExec{Proxy: "socks5://127.0.0.1:1080"})
+	if tr == nil || tr.Proxy == nil {
+		t.Fatal("explicit proxy did not produce a proxy transport")
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://example.test/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := tr.Proxy(req)
+	if err != nil || u == nil || u.String() != "socks5://127.0.0.1:1080" {
+		t.Fatalf("proxy = %v, err = %v", u, err)
+	}
+}
+
 func TestScalarStr(t *testing.T) {
 	cases := []struct {
 		v    any

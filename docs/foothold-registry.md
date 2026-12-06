@@ -129,10 +129,12 @@ The tunnel outlives the request that started it; `foothold_tunnel_stop` or
 revoke/purge stops it. The SSH hop uses `StrictHostKeyChecking=no` (no pinned host
 key); acceptable for an operator-owned host but a MITM could impersonate it.
 
-The tunnel returns a socks5 URL. Bash users export `ALL_PROXY`; HTTP tools may
-pass the proxy explicitly. The browser engine is not proxied. The built-in HTTP
-tools do not automatically use the tunnel: the agent exports `ALL_PROXY` for
-Bash and passes the proxy to HTTP tools when it needs the foothold egress.
+The tunnel returns a socks5 URL. The built-in `http_request`/`http_do` custom
+HTTP tools use the task's tunnel automatically when the tool has no explicit
+proxy and is not configured to use the recording proxy. Bash must export
+`ALL_PROXY`; the browser engine is not proxied. An explicit proxy in the tool's
+exec config wins, and `use_recording_proxy` routes through the recording proxy
+and trusts its CA instead of the foothold tunnel.
 
 ## Cleanup
 

@@ -284,7 +284,7 @@ func (t *ToolSet) footholdList() actool.CoreTool {
 func (t *ToolSet) footholdUse() actool.CoreTool {
 	return writeTool(
 		"foothold_use",
-		locale.Text(t.language, "Route this task's outbound target traffic through one foothold (ssh -D socks5), so the source IP/geography is the compromised host rather than this platform. The tunnel is local-only (127.0.0.1) and replaced per task. Returns the socks URL, the recorded identity traits (UA/hostname/TLS family) to align with, and the networks the host can reach — use those to plan lateral movement. Only active/dormant ssh footholds with a key reference can be used as egress. Scope is re-checked on every use."),
+		locale.Text(t.language, "Route this task's outbound target traffic through one foothold (ssh -D socks5), so the source IP/geography is the compromised host rather than this platform. The tunnel is local-only (127.0.0.1) and replaced per task. http_request/http_do use it automatically; Bash must export ALL_PROXY; the browser engine is not proxied. Returns the socks URL, the recorded identity traits (UA/hostname/TLS family) to align with, and the networks the host can reach — use those to plan lateral movement. Only active/dormant ssh footholds with a key reference can be used as egress. Scope is re-checked on every use."),
 		obj(map[string]any{
 			"id": intp(locale.Text(t.language, "Foothold id from foothold_list")),
 		}, "id"),
@@ -336,7 +336,7 @@ func (t *ToolSet) footholdUse() actool.CoreTool {
 				"company": f.CompanyName, "privilege": f.Privilege,
 				"reachable_cidrs": f.Reachable, "capabilities": f.Capabilities,
 				"identity": f.Identity,
-				"hint":     locale.Text(t.language, "Use this socks5 proxy for target traffic in this task (Bash: export ALL_PROXY=<proxy>; HTTP tools: proxy setting). Match the identity traits when a WAF/blue team compares fingerprints, and prefer the reachable networks for the next hop."),
+				"hint":     locale.Text(t.language, "http_request/http_do use this socks5 tunnel automatically for this task; Bash must export ALL_PROXY=<proxy>. Match the identity traits when a WAF/blue team compares fingerprints, and prefer the reachable networks for the next hop."),
 			})
 		},
 	)
