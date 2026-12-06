@@ -643,7 +643,7 @@ func splitLines(s string) []string {
 
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		// Keep list_findings so workers can check existing confirmed findings before reporting duplicates.
 		t.listFindings(),
 		t.addFinding(), t.recordFact(),
@@ -659,6 +659,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Keep list_facts/list_companies/list_worker_traces with planner/main: workers
 		// execute and record one intent, while broader context review belongs to planning.
 	}
+	// LLM application attack surface (skills/ai-llm-app-attack): prompt probe,
+	// indirect injection plant, vector-store and model-API enumeration, and
+	// behavioral fingerprinting.
+	return append(tools, t.llmappTools()...)
 }
 
 // MainAgentTools returns the human-interface tool set.
