@@ -55,6 +55,14 @@ func init() {
 		{"appraisal history: %w", "評估歷史：%w"},
 		{"foothold summary: %w", "上線資產彙總：%w"},
 		{"foothold tactic summary: %w", "上線資產戰術彙總：%w"},
+		{"purge_script must reference marker_token %q so cleanup can prove which artefact it removes", "purge_script 必須引用 marker_token %q，讓清理能證明移除的是哪個痕跡"},
+		{"register foothold: %w", "登記上線資產：%w"},
+		{"foothold register lock: %w", "上線資產登記鎖：%w"},
+		{"register foothold commit: %w", "提交上線資產登記：%w"},
+		{"ttl must not be negative", "ttl 不可為負數"},
+		{"purge_script must reference the existing marker_token %q", "purge_script 必須引用既有的 marker_token %q"},
+		{"existing purge_script must reference the new marker_token %q", "既有的 purge_script 必須引用新的 marker_token %q"},
+		{"record beat commit %d: %w", "提交心跳 %d：%w"},
 	}
 	for _, p := range pairs {
 		Register(p[0], p[0])
