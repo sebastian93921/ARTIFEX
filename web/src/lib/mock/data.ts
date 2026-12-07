@@ -3579,6 +3579,7 @@ export const settings: Settings = {
   agent_traffic_binding: false,
   llm_record: false,
   browser_engine: "chromium",
+  podman_containment: false,
   web_search_enabled: true,
   web_search_backend: "ddgs",
   brave_key_set: false,

@@ -3,13 +3,18 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sebastian93921/artifex/sandbox"
 )
 
 func TestRenderTemplateCommand(t *testing.T) {
@@ -122,6 +127,30 @@ print("port=" + str(a["port"]))
 	}
 }
 
+// TestScriptToolHostFallback forces a sandbox spawn failure and proves the
+// script tool still runs on the host with a run-dir-relative interpreter path.
+func TestScriptToolHostFallback(t *testing.T) {
+	interp, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	t.Setenv("ARTIFEX_SANDBOX_EXEC", "docker")
+	t.Setenv("ARTIFEX_SANDBOX_CLI", filepath.Join(t.TempDir(), "no-such-podman"))
+	t.Setenv("ARTIFEX_SANDBOX_EGRESS_BIN", filepath.Join(t.TempDir(), "no-such-egress"))
+	workDir := t.TempDir()
+	code := `import json,sys,os
+p = json.load(sys.stdin)
+print("script-fallback-ok", p["x"], os.path.basename(os.getcwd()))`
+	out, err := execPythonSandbox(context.Background(), interp, "fallback", code,
+		map[string]any{"x": "yes"}, nil, workDir, 30*time.Second)
+	if err != nil {
+		t.Fatalf("execPythonSandbox: %v", err)
+	}
+	if !strings.Contains(out, "script-fallback-ok yes "+filepath.Base(workDir)) {
+		t.Fatalf("script did not run in the run dir: %q", out)
+	}
+}
+
 // TestRunHTTPTool functionally exercises the http executor against a local server:
 // method/url/header/body templates are rendered from params, the request is sent,
 // and the response status+body are returned. No recording proxy → s.m untouched.
@@ -198,5 +227,120 @@ func TestHTTPToolTruncatesLargeBody(t *testing.T) {
 	out := res.Flatten()
 	if len(out) >= 40000 {
 		t.Fatalf("oversized http body was not truncated: len=%d", len(out))
+	}
+}
+
+// The editor dry-run must never touch the server's project dir: it gets a
+// throwaway run dir (so even host-mode code is isolated) and that dir plus its
+// workdir-keyed sandbox session are released afterwards.
+func TestRunTestToolUsesIsolatedWorkdir(t *testing.T) {
+	t.Setenv("ARTIFEX_SANDBOX_EXEC", "host")
+	before := sandbox.Default.Live()
+	execRaw, _ := json.Marshal(map[string]any{"command": "pwd"})
+	// A nil Manager: any s.m.dir dereference would panic, which is the point.
+	res, err := (&Server{}).runTestTool(context.Background(), testToolReq{Kind: "command", Exec: execRaw})
+	if err != nil {
+		t.Fatalf("runTestTool: %v", err)
+	}
+	out := strings.TrimSpace(res.Flatten())
+	if !strings.Contains(out, "artifex-tool-test-") {
+		t.Fatalf("dry-run did not execute in a throwaway run dir: %q", out)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("run dir %s was not removed after the dry-run", out)
+	}
+	if after := sandbox.Default.Live(); after != before {
+		t.Fatalf("sandbox sessions leaked: %d -> %d", before, after)
+	}
+}
+
+func TestRunTestToolRejectsUnknownKind(t *testing.T) {
+	res, err := (&Server{}).runTestTool(context.Background(), testToolReq{Kind: "nope"})
+	if !errors.Is(err, errTestToolKind) {
+		t.Fatalf("runTestTool(nope) error = %v, want %v", err, errTestToolKind)
+	}
+	if !res.IsError && res.Flatten() != "" {
+		t.Fatalf("unexpected result for an unknown kind: %+v", res)
+	}
+}
+
+// A symlinked .tools must not let a tool script be written outside the run dir.
+func TestWriteToolScriptRejectsSymlinkedToolsDir(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	work := filepath.Join(base, "work")
+	for _, d := range []string{outside, work} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(work, ".tools")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := writeToolScript(work, "probe", "print('escaped')\n"); err == nil {
+		t.Fatal("writeToolScript followed a symlinked .tools out of the run dir")
+	}
+	ents, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 0 {
+		t.Fatalf("wrote %d file(s) outside the run dir", len(ents))
+	}
+}
+
+// The same escape through the sandbox entry point must fail closed too.
+func TestExecPythonSandboxRejectsSymlinkedToolsDir(t *testing.T) {
+	interp, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	t.Setenv("ARTIFEX_SANDBOX_EXEC", "host")
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	work := filepath.Join(base, "work")
+	for _, d := range []string{outside, work} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(work, ".tools")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := execPythonSandbox(context.Background(), interp, "probe", "print('escaped')", nil, nil, work, 10*time.Second); err == nil {
+		t.Fatal("execPythonSandbox followed a symlinked .tools out of the run dir")
+	}
+	ents, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 0 {
+		t.Fatalf("wrote %d file(s) outside the run dir", len(ents))
+	}
+}
+
+func TestWriteToolScriptCreatesInsideWorkdir(t *testing.T) {
+	work := t.TempDir()
+	rel, err := writeToolScript(work, "probe", "print('ok')\n")
+	if err != nil {
+		t.Fatalf("writeToolScript: %v", err)
+	}
+	if !strings.HasPrefix(rel, ".tools/") || strings.Contains(rel, `\`) {
+		t.Fatalf("script path %q is not run-dir relative", rel)
+	}
+	body, err := os.ReadFile(filepath.Join(work, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("read script: %v", err)
+	}
+	if string(body) != "print('ok')\n" {
+		t.Fatalf("script body = %q", body)
+	}
+	// A second write must not truncate the first one.
+	rel2, err := writeToolScript(work, "probe", "print('two')\n")
+	if err != nil {
+		t.Fatalf("second writeToolScript: %v", err)
+	}
+	if rel == rel2 {
+		t.Fatalf("writeToolScript reused the script name %q", rel)
 	}
 }

@@ -3426,6 +3426,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"web_search_proxy":         proxy,                       // Independent HTTP/HTTPS/SOCKS5 egress proxy; empty means direct.
 		"global_proxy":             s.m.GlobalProxy(),           // Global HTTP/HTTPS/SOCKS5 egress proxy for all target traffic; empty means direct.
 		"browser_engine":           s.m.BrowserEngine(),         // Browser MCP engine: "patchright" (default) or "chromium".
+		"podman_containment":       s.m.PodmanContainment(),     // Effective runtime containment; overrides ARTIFEX_SANDBOX_EXEC when saved.
 		"python_interpreter":       strings.TrimSpace(pyStored), // User/automatically configured value; empty uses runtime detection.
 		"workers":                  s.m.Workers(),               // Concurrent worker agents, default 3; applies to subsequently started tasks.
 		"task_concurrency_enabled": concOn,                      // Task concurrency-limit switch, disabled by default.
@@ -3508,11 +3509,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		WebSearchBackend *string `json:"web_search_backend"`
 		BraveKey         *string `json:"brave_search_api_key"`
 		TavilyKey        *string `json:"tavily_search_api_key"`
-		WebSearchProxy   *string `json:"web_search_proxy"`   // Independent HTTP/HTTPS/SOCKS5 proxy; null preserves it and empty clears it.
-		GlobalProxy      *string `json:"global_proxy"`       // Global HTTP/HTTPS/SOCKS5 proxy; null preserves it and empty selects direct connections.
-		BrowserEngine    *string `json:"browser_engine"`     // Browser MCP engine: patchright (default) or chromium; rebuild re-spawns the MCP.
-		PythonInterp     *string `json:"python_interpreter"` // Python interpreter path for custom script tools.
-		Workers          *int    `json:"workers"`            // Positive concurrent-worker count; applies to subsequently started tasks.
+		WebSearchProxy   *string `json:"web_search_proxy"` // Independent HTTP/HTTPS/SOCKS5 proxy; null preserves it and empty clears it.
+		GlobalProxy      *string `json:"global_proxy"`     // Global HTTP/HTTPS/SOCKS5 proxy; null preserves it and empty selects direct connections.
+		BrowserEngine    *string `json:"browser_engine"`   // Browser MCP engine: patchright (default) or chromium; rebuild re-spawns the MCP.
+		// Container containment toggle: an explicit value overrides ARTIFEX_SANDBOX_EXEC
+		// in both directions and reconciles the browser sidecar before the rebuild below.
+		PodmanContainment *bool   `json:"podman_containment"`
+		PythonInterp      *string `json:"python_interpreter"` // Python interpreter path for custom script tools.
+		Workers           *int    `json:"workers"`            // Positive concurrent-worker count; applies to subsequently started tasks.
 		// Task concurrency caps running tasks. Disabled means unlimited; enabled queues overflow and admits it when slots open.
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
@@ -3769,11 +3773,19 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true // capture-off egress is baked into agents at build time → rebuild
 	}
-	if req.BrowserEngine != nil {
-		// Validation failure (unknown engine) is a client error. The MCP respawns
+	if req.BrowserEngine != nil || req.PodmanContainment != nil {
+		// Both settings select the same browser artifact, so a combined PUT must
+		// reconcile once rather than launching two competing stop/start passes.
+		// Validation failure (unknown engine) is a client error; the MCP respawns
 		// with the engine's launch args via the rebuild below.
-		if err := s.m.SetBrowserEngine(*req.BrowserEngine); err != nil {
-			writeError(w, 400, err)
+		if req.BrowserEngine != nil {
+			if _, err := normalizeBrowserEngine(*req.BrowserEngine); err != nil {
+				writeError(w, 400, err)
+				return
+			}
+		}
+		if err := s.m.SetBrowserRuntime(req.BrowserEngine, req.PodmanContainment); err != nil {
+			writeError(w, 500, err)
 			return
 		}
 		changed = true

@@ -1,0 +1,18 @@
+# Optional compatibility selector: nested Podman containment.
+#
+# The base docker-compose.yml already enables containment and grants all
+# required privileges by default. Use this file only when an existing stack
+# wants to select container mode without changing its base privileges.
+#
+#   POSTGRES_PASSWORD=... docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up -d --build
+#
+# Enabling containment at runtime still requires the privileges from the base
+# deployment (SYS_ADMIN, NET_ADMIN, /dev/fuse, /dev/net/tun, writable
+# /sys/fs/cgroup, host cgroup namespace, unconfined seccomp/AppArmor/system
+# paths and unlimited memlock). See docs/sandbox-execution.md.
+services:
+  artifex:
+    environment:
+      # Startup default for the effective containment mode; a saved
+      # podman_containment setting still overrides it in both directions.
+      ARTIFEX_SANDBOX_EXEC: ${ARTIFEX_SANDBOX_EXEC:-podman}

@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/sebastian93921/artifex/locale"
 	"io"
@@ -20,8 +21,9 @@ import (
 
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/sebastian93921/artifex/agent"
 	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastian93921/artifex/sandbox"
+	"github.com/sebastian93921/artifex/agent"
 )
 
 // Custom tool executors. Rows with system=false are dispatched by kind:
@@ -142,6 +144,45 @@ type testToolReq struct {
 	Params map[string]any  `json:"params"`
 }
 
+// errTestToolKind marks an unknown tool kind in a dry-run request (a 400, not a
+// server fault).
+var errTestToolKind = errors.New("unknown tool kind")
+
+// runTestTool executes a dry-run exec spec inside a throwaway run dir. The dir is
+// never the server's project dir: a contained execution would mount it into the
+// sandbox, and even in host mode the editor's sample code must not be able to
+// touch the real checkout. The workdir-keyed sandbox is closed before the dir is
+// removed, so no container keeps a deleted path mounted.
+func (s *Server) runTestTool(ctx context.Context, req testToolReq) (actool.Result, error) {
+	params := req.Params
+	if params == nil {
+		params = map[string]any{}
+	}
+	workDir, err := os.MkdirTemp("", "artifex-tool-test-")
+	if err != nil {
+		return actool.Result{}, err
+	}
+	defer func() {
+		// Close the workdir-keyed sandbox first (it may still have the dir
+		// mounted), then drop the directory.
+		sandbox.Default.CloseWorkdir(ctx, workDir)
+		_ = os.RemoveAll(workDir)
+	}()
+	tc := &actool.ToolContext{WorkingDir: workDir}
+	switch req.Kind {
+	case "command":
+		return s.runCommandTool(ctx, req.Exec, params, tc)
+	case "script":
+		return s.runScriptTool(ctx, "test", req.Exec, params, tc)
+	case "http":
+		return s.runHTTPTool(ctx, req.Exec, params, tc)
+	case "shell":
+		return actool.Result{}, fmt.Errorf("%w: shell tools declare the Bash environment and have no executable content", errTestToolKind)
+	default:
+		return actool.Result{}, fmt.Errorf("%w: %s", errTestToolKind, req.Kind)
+	}
+}
+
 // pgTestCustomTool executes an exec spec once and returns its raw output + error
 // flag, so the editor can debug a tool before saving it. Per-kind timeouts still
 // apply from the exec spec (with defaults); the outer ceiling is a hard backstop.
@@ -155,26 +196,15 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "Invalid request body")
 		return
 	}
-	params := req.Params
-	if params == nil {
-		params = map[string]any{}
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	tc := &actool.ToolContext{WorkingDir: s.m.dir} // run in the project dir, like a real call
-	var res actool.Result
-	switch req.Kind {
-	case "command":
-		res, _ = s.runCommandTool(ctx, req.Exec, params, tc)
-	case "script":
-		res, _ = s.runScriptTool(ctx, "test", req.Exec, params, tc)
-	case "http":
-		res, _ = s.runHTTPTool(ctx, req.Exec, params, tc)
-	case "shell":
-		writeErr(w, 400, "Shell tools declare the Bash environment and have no executable content")
-		return
-	default:
-		writeError(w, 400, locale.Errorf("Unknown tool kind: %s", req.Kind))
+	res, err := s.runTestTool(ctx, req)
+	if err != nil {
+		if errors.Is(err, errTestToolKind) {
+			writeError(w, 400, err)
+			return
+		}
+		writeError(w, 500, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"output": res.Flatten(), "is_error": res.IsError})
@@ -350,6 +380,9 @@ func (s *Server) runCommandTool(ctx context.Context, execRaw json.RawMessage, pa
 		return actool.Errorf(locale.Text(locale.FromContext(ctx), "command is empty")), nil
 	}
 	cmd := renderTemplate(spec.Command, params, shellQuote)
+	if sandbox.Enabled() && tc != nil && tc.WorkingDir != "" {
+		return sandboxCommand(ctx, cmd, tc.WorkingDir, sandboxEnv(tc), tc, timeoutOr(spec.TimeoutMs, 120000))
+	}
 	// Reuse Bash's executor through Bash CoreTool.Call to inherit safety checks, timeouts,
 	// proxy environment, and output overflow handling. This is a peer tool sharing execution, not a model-invoked Bash wrapper.
 	bashIn, _ := json.Marshal(map[string]any{"command": cmd})
@@ -381,7 +414,15 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		}
 		sessionEnv = tc.Env
 	}
-	body, err := execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000))
+	var (
+		body string
+		err  error
+	)
+	if sandbox.Enabled() && tc != nil && tc.WorkingDir != "" {
+		body, err = execPythonSandbox(ctx, interp, key, spec.Code, params, tc, workDir, timeoutOr(spec.TimeoutMs, 120000))
+	} else {
+		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000))
+	}
 	if err != nil {
 		return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
 	}
@@ -391,29 +432,26 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 // execPython writes the code to a temp .py under workDir/.tools, runs it via interp
 // with the params JSON on stdin + scalar params mirrored to TOOL_<NAME> env, and
 // returns combined stdout+stderr (with a timeout/exit note). Standalone + testable.
+// The script is created through os.Root, so a symlinked .tools cannot smuggle the
+// write outside workDir.
 func execPython(ctx context.Context, interp, key, code string, params map[string]any, workDir string, sessionEnv []string, timeout time.Duration) (string, error) {
-	toolsDir := filepath.Join(workDir, ".tools")
-	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
-		return "", err
-	}
-	f, err := os.CreateTemp(toolsDir, key+"-*.py")
+	rel, err := writeToolScript(workDir, key, code)
 	if err != nil {
 		return "", err
 	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err := f.WriteString(code); err != nil {
-		f.Close()
+	abs, err := filepath.Abs(workDir)
+	if err != nil {
 		return "", err
 	}
-	f.Close()
+	tmp := filepath.Join(abs, filepath.FromSlash(rel))
+	defer os.Remove(tmp)
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c := exec.CommandContext(runCtx, interp, tmp)
 	c.Dir = workDir
-	c.Env = append(os.Environ(), sessionEnv...) // Session proxy environment.
-	for k, v := range params {                  // Mirror scalar parameters into TOOL_<NAME>.
+	c.Env = sandbox.HostEnv(sessionEnv) // Session proxy environment, no host secrets.
+	for k, v := range params {          // Mirror scalar parameters into TOOL_<NAME>.
 		if sv, ok := scalarStr(v); ok {
 			c.Env = append(c.Env, "TOOL_"+strings.ToUpper(k)+"="+sv)
 		}

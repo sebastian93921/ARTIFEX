@@ -4,6 +4,27 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 ## Latest changes
 
+### Podman containment and sandboxed execution
+#### Added
+- Added per-intent nested Podman sandboxes inside the ARTIFEX app container for Bash, interactive shells, custom command/script tools, finding retests and the browser sidecar. Sandboxes use scoped egress and DNS, no host secrets, a read-only root filesystem, run-directory-only writable mounts and resource caps.
+- Added `ARTIFEX_SANDBOX_HOST_TOOLSET=1` by default: `/usr`, `/opt`, the Playwright cache, browser engine and skills are mirrored **read-only** into tool/browser sandboxes, so the ARTIFEX image's actual binaries (nmap, curl, wget, jq, git, Node, Python, Patchright, etc.) are available without mounting `/app/data`, `/app/keys` or `/run/secrets`. The browser image now defaults to the tool image plus these mounts instead of requiring a separate `artifex:local` image.
+- Added host-scale resource controls: `ARTIFEX_SANDBOX_CPUS=0` and `ARTIFEX_SANDBOX_MEMORY=0` remove those quotas, `ARTIFEX_SANDBOX_PIDS=0` maps to unlimited `--pids-limit=-1`, and `ARTIFEX_SANDBOX_CAP_ADD=NET_RAW,NET_BIND_SERVICE` adds raw-socket and privileged-port capabilities after `cap-drop=ALL`. Defaults remain `2g` memory, 1 CPU and 256 pids.
+- Added System settings → **Podman containment** (en/zh-HK): a runtime enable/disable switch whose saved `podman_containment` value overrides `ARTIFEX_SANDBOX_EXEC` in both directions. An unset setting preserves the environment default; changes apply to new intents and reconcile the browser sidecar/MCP without a process restart.
+- Added containment coverage for secret and host-filesystem isolation, out-of-scope egress/DNS refusal, read-only rootfs and run-dir writes, resource limits, browser containment, finding retests, and intent completion/cancellation cleanup.
+- **Sandbox execution is now the default** (`ARTIFEX_SANDBOX_EXEC=podman`, including an unset variable). The base Compose deployment includes the nested-Podman privileges so a fresh build is contained out of the box; `docker-compose.sandbox.yml` remains as an optional compatibility selector for legacy stacks. Set `ARTIFEX_SANDBOX_EXEC=host` or disable **Podman containment** in System settings to opt out.
+- Added generation-guarded browser lifecycle: mode switches, containment toggles and process shutdown cancel an in-flight sandbox browser start, a superseded result is closed instead of installed, every sandbox teardown runs on a fresh bounded context, and a browser stop waits for the host sidecar to exit (escalating to kill) and for the CDP port to be released. A combined `browser_engine` + `podman_containment` save reconciles once instead of launching two stop/start sequences.
+
+#### Fixed
+- Serialized first-use sandbox startup and made fallback/host execution use a minimal environment without host secrets. Closed sessions now return an error instead of silently executing on the host, with reference-counted ownership and shutdown cleanup.
+- Isolated custom-tool dry runs in per-request temporary directories and confined script/log paths to the run directory; background logs are read with Bash inside the sandbox instead of host-side reads.
+- Made browser host/sandbox transitions generation-aware and mode-owned, with bounded teardown, cancellation of superseded starts and process-wide sandbox cleanup on shutdown.
+- Nested-Podman privileges now ship in the default Compose deployment because containment is the default; `docker-compose.sandbox.yml` is retained only as a compatibility override.
+
+#### Known limits
+- Sandbox startup failure falls back to host execution with a warning, so that run has no containment. File tools remain host-side, and the shared browser sidecar uses the union of registered target scopes rather than a per-intent scope.
+- Nested Podman requires the app-container privileges documented in `docs/sandbox-execution.md`; the browser image must be available to the inner Podman image store.
+- The runtime **Podman containment** toggle only selects the mode: enabling it on a container started without that override cannot take effect and degrades to host execution.
+
 ### Task concurrency and LLM pool
 #### Added
 - Added `max_active_tasks` (System settings): engine-level task admission under a configurable cap. Paused tasks no longer consume a slot and newly created tasks are admitted correctly. This replaces the `task_concurrency_enabled` / `task_concurrency_limit` pair with one knob.

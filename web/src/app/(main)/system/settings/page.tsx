@@ -26,6 +26,7 @@ export default function SystemSettingsPage() {
   const [trafficCapture, setTrafficCapture] = React.useState(false);
   const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(false);
   const [browserEngine, setBrowserEngine] = React.useState("chromium");
+  const [podmanContainment, setPodmanContainment] = React.useState(false);
   const [webSearch, setWebSearch] = React.useState(false);
   const [backend, setBackend] = React.useState("ddgs");
   const [braveKeySet, setBraveKeySet] = React.useState(false);
@@ -58,6 +59,7 @@ export default function SystemSettingsPage() {
     setTrafficCapture(!!s.traffic_capture);
     setAgentTrafficBinding(!!s.agent_traffic_binding);
     setBrowserEngine(s.browser_engine || "chromium");
+    setPodmanContainment(!!s.podman_containment);
     setWebSearch(!!s.web_search_enabled);
     setBackend(s.web_search_backend || "ddgs");
     setBraveKeySet(!!s.brave_key_set);
@@ -181,6 +183,22 @@ export default function SystemSettingsPage() {
       .catch((e) => {
         setBrowserEngine(previous);
         toast.error(swt("interface.m1450") + (e as Error).message);
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const togglePodmanContainment = (v: boolean) => {
+    setPodmanContainment(v); // optimistic
+    setSaving(true);
+    api
+      .setSettings({ podman_containment: v })
+      .then((s) => {
+        apply(s);
+        toast.success(v ? swt("interface.m2893") : swt("interface.m2894"));
+      })
+      .catch((e) => {
+        setPodmanContainment(!v); // revert on failure
+        toast.error(swt("interface.m0267", { p0: (e as Error).message }));
       })
       .finally(() => setSaving(false));
   };
@@ -351,6 +369,27 @@ export default function SystemSettingsPage() {
                 <SelectItem value="patchright">{swt("interface.m2887")}</SelectItem>
               </SelectContent>
             </Select>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlertIcon className="size-4" />
+              {swt("interface.m2890")}</CardTitle>
+            <CardDescription>
+              {rich("settings.podmanContainment", {}, { b: (text) => <b>{text}</b>, code: (text) => <code>{text}</code> })}</CardDescription>
+          </CardHeader>
+          <CardContent className="flex items-center justify-between gap-4">
+            <Label htmlFor="podman-containment" className="text-sm font-normal text-muted-foreground">
+              {podmanContainment ? swt("interface.m2891") : swt("interface.m2892")}
+            </Label>
+            <Switch
+              id="podman-containment"
+              checked={podmanContainment}
+              disabled={!loaded || saving}
+              onCheckedChange={togglePodmanContainment}
+            />
           </CardContent>
         </Card>
 

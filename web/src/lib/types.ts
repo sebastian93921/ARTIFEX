@@ -946,6 +946,9 @@ export interface Settings {
   llm_record: boolean; // LLM recording switch, off by default; disabled means no calls recorded.
   // Browser MCP engine: "patchright" (default, stealth sidecar over CDP) or "chromium".
   browser_engine: string;
+  // Container containment for Agent tools and the browser sidecar. A saved value overrides
+  // ARTIFEX_SANDBOX_EXEC in both directions; absent keeps the startup environment default.
+  podman_containment?: boolean;
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
   web_search_enabled: boolean;

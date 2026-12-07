@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastian93921/artifex/sandbox"
 	"log"
 	"runtime/debug"
 
@@ -63,6 +64,22 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	}
 	out = localizeBuiltinTools(out, locale.FromContext(ctx))
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out, locale.FromContext(ctx))
+	// Register the sandbox release unconditionally: containment is a live setting,
+	// so a session may be created after the tools were built (or by a custom tool
+	// that runs through sandbox.Run). Acquiring here makes this run one owner of
+	// the intent's sandbox, and Release is a no-op when no key/session exists.
+	var sandboxSession *sandbox.Session
+	if sandbox.Enabled() {
+		if s := sandbox.Default.Acquire(ctx, ""); s != nil {
+			sandboxSession = s
+			out = s.Wrap(out)
+		}
+	}
+	prev := cleanup
+	cleanup = func() {
+		sandbox.Default.ReleaseOwner(ctx, sandboxSession)
+		prev()
+	}
 	for i, t := range out {
 		out[i] = guardPanic(t)
 	}

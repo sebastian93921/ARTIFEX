@@ -89,6 +89,7 @@ export const en = {
   updateLauncher: "One-click updates rely on the supervisor script to restart the application. Start with <code>start.sh</code> (Windows: <code>start.bat</code>). Running the binary directly does not restart it automatically after exit.",
   pagination: "{from}–{to} / {total} records",
   browserEngine: "Select the engine for the <b>browser</b> MCP. <b>Patchright</b> (default) attaches the MCP to a stealth Chromium sidecar over CDP and is intended for bot-detection-heavy targets; its egress still goes through the recording proxy, so traffic capture keeps working. <b>Stock Chromium</b> launches Playwright's own browser. The change takes effect on the next MCP start.",
+  podmanContainment: "Run Agent <b>tools</b> and the <b>browser sidecar</b> inside a nested Podman container instead of on the app host. <b>Enabled</b> contains Bash, custom command/script tools and the browser; <b>Disabled</b> runs them on the host with no containment. A saved value overrides <code>ARTIFEX_SANDBOX_EXEC</code> in both directions, restarts the browser sidecar, and applies to new intents without a process restart.",
 };
 
 export const zh: Record<keyof typeof en, string> = {
@@ -181,4 +182,5 @@ export const zh: Record<keyof typeof en, string> = {
   updateLauncher: "一鍵更新需依賴 supervisor 腳本來重新啟動應用程式。請以 <code>start.sh</code>（Windows：<code>start.bat</code>）啟動。若直接執行二進位檔，結束後不會自動重新啟動。",
   pagination: "{from}–{to} / {total} 筆記錄",
   browserEngine: "選擇 <b>browser</b> MCP 使用的瀏覽器引擎。<b>Patchright</b>（預設）會讓 MCP 透過 CDP 連接隱匿版 Chromium，適合機械人偵測嚴格的目標；對外流量仍經記錄 proxy，因此流量擷取不受影響。<b>標準 Chromium</b> 則由 Playwright 自行啟動瀏覽器。變更會在下一次 MCP 啟動時生效。",
+  podmanContainment: "在巢狀 Podman 容器內執行 Agent <b>工具</b>與<b>瀏覽器 sidecar</b>，而非在應用程式主機上執行。<b>啟用</b>後，Bash、自訂命令／腳本工具與瀏覽器都受容器隔離；<b>停用</b>後則在主機上執行，沒有隔離。已儲存的值會雙向覆寫 <code>ARTIFEX_SANDBOX_EXEC</code>，重新啟動瀏覽器 sidecar，並套用於新的 intent，不需重啟程序。",
 };

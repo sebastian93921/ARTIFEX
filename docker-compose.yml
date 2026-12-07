@@ -44,9 +44,29 @@ services:
       ARTIFEX_LLM_MODEL: ${ARTIFEX_LLM_MODEL:-}
       ARTIFEX_LLM_BASE_URL: ${ARTIFEX_LLM_BASE_URL:-}
       ARTIFEX_LLM_PROXY: ${ARTIFEX_LLM_PROXY:-}
+      ARTIFEX_SANDBOX_EXEC: ${ARTIFEX_SANDBOX_EXEC:-podman}
+      ARTIFEX_SANDBOX_IMAGE: ${ARTIFEX_SANDBOX_IMAGE:-python:3.12-slim-bookworm}
+      ARTIFEX_SANDBOX_ALLOW: ${ARTIFEX_SANDBOX_ALLOW:-}
     volumes:
       - ./data:/app/data
       - ./skills:/app/skills
+      # Nested podman sandboxes: writable cgroup tree for the inner runtime.
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    # Required by the default nested podman sandbox runtime.
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+    devices:
+      - /dev/fuse
+      - /dev/net/tun
+    cgroup: host
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      # Podman needs writable /proc/sys paths (crun sets ping_group_range).
+      - systempaths=unconfined
+    ulimits:
+      memlock: -1
     restart: unless-stopped
 
 volumes:

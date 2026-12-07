@@ -29,17 +29,20 @@ def cdp_ready(port: int) -> bool:
         return False
 
 
-def launch_kwargs(port: int, proxy: str, headed: bool) -> dict:
+def launch_kwargs(port: int, proxy: str, headed: bool, address: str = "127.0.0.1") -> dict:
     """Options for patchright's chromium.launch().
 
     --ignore-certificate-errors is a Chromium switch, not a launch option: the
     MCP reuses the sidecar's default CDP context, where --ignore-https-errors
     cannot apply, so MITM certs must be ignored browser-wide for capture.
     """
+    args = [f"--remote-debugging-port={port}", f"--remote-debugging-address={address}", "--ignore-certificate-errors"]
+    if os.environ.get("ARTIFEX_BROWSER_NO_SANDBOX") == "1":
+        args.append("--no-sandbox")
     return {
         "headless": not headed,
         "proxy": {"server": proxy} if proxy else None,
-        "args": [f"--remote-debugging-port={port}", "--ignore-certificate-errors"],
+        "args": args,
     }
 
 
@@ -56,6 +59,7 @@ def main() -> int:
     parser.add_argument("--proxy", default=os.environ.get("ARTIFEX_PROXY_URL", "http://127.0.0.1:8788"),
                         help="egress proxy URL (default: the capture proxy)")
     parser.add_argument("--no-proxy", action="store_true", help="connect directly, ignoring --proxy")
+    parser.add_argument("--cdp-address", default="127.0.0.1", help="CDP bind address (0.0.0.0 inside a sandbox)")
     parser.add_argument("--headed", action="store_true", help="show the browser window")
     parser.add_argument("--retry", type=float, default=5.0, help="relaunch delay in seconds")
     args = parser.parse_args()
@@ -69,7 +73,7 @@ def main() -> int:
         LOG.error("patchright is not installed (pip install patchright): %s", exc)
         return 2
 
-    options = launch_kwargs(args.port, proxy, args.headed)
+    options = launch_kwargs(args.port, proxy, args.headed, args.cdp_address)
     try:
         validate_launch_kwargs(options)
     except (ImportError, TypeError, ValueError) as exc:
