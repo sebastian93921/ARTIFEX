@@ -42,6 +42,7 @@ func TestBrowserEngineNormalize(t *testing.T) {
 }
 
 func TestBrowserMCPLaunchArgsChromium(t *testing.T) {
+	t.Setenv("ARTIFEX_SANDBOX_EXEC", "host")
 	base := []string{"@playwright/mcp", "--headless"}
 	got := browserMCPLaunchArgs(base, browserEngineChromium, "")
 	if !reflect.DeepEqual(got, base) {
