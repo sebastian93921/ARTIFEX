@@ -67,6 +67,8 @@ services:
       - systempaths=unconfined
     ulimits:
       memlock: -1
+      # Nested podman (crun) sets RLIMIT_NOFILE; the container must allow it.
+      nofile: 1048576
     restart: unless-stopped
 
 volumes:
