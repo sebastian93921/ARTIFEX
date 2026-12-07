@@ -76,6 +76,18 @@ func taskEmitFromCtx(ctx context.Context) func(db.Activity) {
 	return f
 }
 
+// TaskIDFromContext returns the numeric task id carried by WithTaskContext (0
+// when the call is not running inside a task). Used by approval policies that
+// need per-task precedence, such as the full-auto red team override.
+func TaskIDFromContext(ctx context.Context) int64 {
+	id, _ := taskInfoFromCtx(ctx)
+	n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
 // compiledRule is an InterceptRule with the regex pre-compiled (nil for string rules).
 type compiledRule struct {
 	db.InterceptRule

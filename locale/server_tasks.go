@@ -44,6 +44,7 @@ func init() {
 	Register("Invalid task category ID", "Invalid task category ID")
 	Register("task_ids must contain 1-%d entries", "task_ids must contain 1-%d entries")
 	Register("Provide at least name or pinned", "Provide at least name or pinned")
+	Register("Provide at least name, pinned, or auto_redteam", "Provide at least name, pinned, or auto_redteam")
 	Register("Task name must not be empty", "Task name must not be empty")
 	Register("Task name must be at most %d characters", "Task name must be at most %d characters")
 	Register("LLM profile not found", "LLM profile not found")
