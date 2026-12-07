@@ -34,10 +34,10 @@ intent, reused for the rest of that intent, and removed when the intent ends.
   sandbox for the calling intent; scripts are written under the run dir and run
   inside the container with the params JSON on stdin.
 - Browser (browser MCP sidecar) — the browser engine runs in its own sandboxed
-  container on an internal network. A separate CDP relay container (the only
-  piece with upstream access) publishes `127.0.0.1:9222` and forwards only to
-  the browser container's DevTools port. Page loads go through the same scoped
-  proxy/DNS.
+  container on an internal network. A trusted relay process in the app container
+  listens directly on `127.0.0.1:9222` and forwards through the dual-homed egress
+  container to the browser's DevTools relay. No container port is published and
+  no NAT rules are added. Page loads go through the same scoped proxy/DNS.
 - `WebFetch`/`WebSearch` stay host-side by design (pure Go clients).
 
 ## Allowlist

@@ -188,6 +188,12 @@ func TestBrowserContainment(t *testing.T) {
 	}
 }
 
+func TestBrowserCDPTargetUsesEnginePort(t *testing.T) {
+	if got := browserCDPTarget("10.99.42.0/24", 9223); got != "10.99.42.3:9223" {
+		t.Fatalf("CDP target = %q", got)
+	}
+}
+
 func TestStartBrowserErrorDoesNotPanic(t *testing.T) {
 	cliPath := filepath.Join(t.TempDir(), "fail-cli.sh")
 	if err := os.WriteFile(cliPath, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {

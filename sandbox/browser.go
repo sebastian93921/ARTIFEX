@@ -1,11 +1,13 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -21,10 +23,10 @@ type BrowserOptions struct {
 }
 
 type Browser struct {
-	infra     *infra
-	name      string
-	relayName string
-	port      int
+	infra *infra
+	name  string
+	relay *exec.Cmd
+	port  int
 }
 
 func (b *Browser) CDP() string { return fmt.Sprintf("http://127.0.0.1:%d", b.port) }
@@ -33,7 +35,10 @@ func (b *Browser) Close(ctx context.Context) error {
 	if b == nil || b.infra == nil {
 		return nil
 	}
-	_, _ = cli(ctx, b.infra.cfg, "rm", "-f", b.relayName)
+	if b.relay != nil && b.relay.Process != nil {
+		_ = b.relay.Process.Kill()
+		_ = b.relay.Wait()
+	}
 	_, _ = cli(ctx, b.infra.cfg, "rm", "-f", b.name)
 	b.infra.close(ctx)
 	return nil
@@ -80,7 +85,7 @@ func StartBrowser(ctx context.Context, cfg Config, opts BrowserOptions) (b *Brow
 	inf := newInfra(cfg, "browser-"+opts.Key)
 	inf.cfg.ExtraAllow = dedupe(append(append([]string{}, cfg.ExtraAllow...), opts.ExtraAllow...))
 	name := inf.slug + "-browser"
-	b = &Browser{infra: inf, name: name, relayName: name + "-cdp", port: port}
+	b = &Browser{infra: inf, name: name, port: port}
 	defer func() {
 		if err != nil {
 			cleanupBrowser(b)
@@ -117,7 +122,7 @@ func StartBrowser(ctx context.Context, cfg Config, opts BrowserOptions) (b *Brow
 		"-e", "HTTP_PROXY=http://"+inf.proxyIP+":"+proxyPort,
 		"-e", "HTTPS_PROXY=http://"+inf.proxyIP+":"+proxyPort,
 		"-e", "ALL_PROXY=http://"+inf.proxyIP+":"+proxyPort,
-		"-e", "NO_PROXY=",
+		"-e", "NO_PROXY=127.0.0.1,localhost",
 		"-e", "ARTIFEX_BROWSER_NO_SANDBOX=1",
 	)
 	caArgs, err := caEnvArgs(inf.cfg, inf.tmp)
@@ -136,7 +141,8 @@ func StartBrowser(ctx context.Context, cfg Config, opts BrowserOptions) (b *Brow
 	}
 	base = append(base, "-v", bin+":/egress:ro")
 	inner := port + 1
-	relay := fmt.Sprintf("/egress -relay-listen 0.0.0.0:%d -relay-target 127.0.0.1:%d & ", port, inner)
+	enginePort := inner + 1
+	relay := fmt.Sprintf("/egress -relay-listen 0.0.0.0:%d -relay-target 127.0.0.1:%d & ", inner, enginePort)
 	var run string
 	switch mode {
 	case "chromium":
@@ -145,52 +151,66 @@ func StartBrowser(ctx context.Context, cfg Config, opts BrowserOptions) (b *Brow
 			return nil, fmt.Errorf("no chromium binary in image %s", image)
 		}
 		run = fmt.Sprintf(`%s exec %s --headless=new --no-sandbox --disable-dev-shm-usage --remote-debugging-port=%d --remote-debugging-address=127.0.0.1 --proxy-server=http://%s:%s --ignore-certificate-errors --user-data-dir=/tmp/profile about:blank`,
-			relay, chrome, inner, inf.proxyIP, proxyPort)
+			relay, chrome, enginePort, inf.proxyIP, proxyPort)
 	default:
 		run = fmt.Sprintf(`%s exec python3 /app/browser_engine/engine.py --port %d --proxy http://%s:%s --retry 5`,
-			relay, inner, inf.proxyIP, proxyPort)
+			relay, enginePort, inf.proxyIP, proxyPort)
 	}
 	args := append(base, "--entrypoint", "/bin/sh", image, "-c", run)
 	if out, err := cli(ctx, inf.cfg, args...); err != nil {
 		return nil, fmt.Errorf("%w: browser container: %v (%s)", ErrSpawn, err, strings.TrimSpace(out))
 	}
-	if err := b.startCDPRelay(ctx, bin); err != nil {
+	var relayLogs bytes.Buffer
+	if err := b.startCDPRelay(ctx, bin, inner, &relayLogs); err != nil {
 		return nil, err
 	}
 	if err := waitCDP(ctx, port, 60*time.Second); err != nil {
 		logs, _ := cli(ctx, inf.cfg, "logs", "--tail", "40", name)
-		return nil, fmt.Errorf("%w: CDP not ready: %v (%s)", ErrSpawn, err, strings.TrimSpace(logs))
+		return nil, fmt.Errorf("%w: CDP not ready: %v (browser: %s; relay: %s)", ErrSpawn, err, strings.TrimSpace(logs), strings.TrimSpace(relayLogs.String()))
 	}
 	return b, nil
 }
 
-// startCDPRelay exposes only the browser's CDP port to the app container; the
-// browser itself stays on the internal network.
-func (b *Browser) startCDPRelay(ctx context.Context, bin string) error {
-	_, _ = cli(ctx, b.infra.cfg, "rm", "-f", b.relayName)
-	args := []string{
-		"run", "-d", "--name", b.relayName,
-		"--label", sandboxLabel + "=1",
-		"--network", "podman",
-		"--read-only",
-		"--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges",
-		"--pids-limit", "32",
-		"--memory", "64m",
-		"-p", fmt.Sprintf("127.0.0.1:%d:%d", b.port, b.port),
-		"-v", bin + ":/egress:ro",
-		"--entrypoint", "/egress",
-		b.infra.cfg.Image,
-		"-relay-listen", fmt.Sprintf("0.0.0.0:%d", b.port),
-		"-relay-target", browserIP(b.infra.subnet) + ":" + fmt.Sprint(b.port),
+// startCDPRelay listens directly on host loopback, so CDP needs no published
+// container port or NAT rules. The browser remains on the internal network.
+func (b *Browser) startCDPRelay(ctx context.Context, bin string, inner int, logs *bytes.Buffer) error {
+	upstreamIP, err := proxyUpstreamIP(ctx, b.infra.cfg, b.infra.proxyName)
+	if err != nil {
+		return err
 	}
-	if out, err := cli(ctx, b.infra.cfg, args...); err != nil {
-		return fmt.Errorf("%w: CDP relay: %v (%s)", ErrSpawn, err, strings.TrimSpace(out))
+	relayAddr := fmt.Sprintf("%s:%d", upstreamIP, inner)
+	if out, err := cli(ctx, b.infra.cfg, "exec", "-d", b.infra.proxyName, "/egress",
+		"-relay-listen", relayAddr,
+		"-relay-target", browserCDPTarget(b.infra.subnet, inner),
+	); err != nil {
+		return fmt.Errorf("%w: CDP relay hop: %v (%s)", ErrSpawn, err, strings.TrimSpace(out))
 	}
-	if out, err := cli(ctx, b.infra.cfg, "network", "connect", b.infra.netName, b.relayName); err != nil {
-		return fmt.Errorf("%w: CDP relay network: %v (%s)", ErrSpawn, err, strings.TrimSpace(out))
+	cmd := exec.Command(bin,
+		"-relay-listen", fmt.Sprintf("127.0.0.1:%d", b.port),
+		"-relay-target", relayAddr,
+	)
+	cmd.Stdout, cmd.Stderr = logs, logs
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("%w: CDP relay: %v", ErrSpawn, err)
 	}
+	b.relay = cmd
 	return nil
+}
+
+func proxyUpstreamIP(ctx context.Context, cfg Config, name string) (string, error) {
+	out, err := cli(ctx, cfg, "inspect", "-f", `{{with index .NetworkSettings.Networks "podman"}}{{.IPAddress}}{{end}}`, name)
+	if err != nil {
+		return "", fmt.Errorf("%w: proxy upstream address: %v", ErrSpawn, err)
+	}
+	ip := strings.TrimSpace(out)
+	if ip == "" {
+		return "", fmt.Errorf("%w: proxy has no podman network address", ErrSpawn)
+	}
+	return ip, nil
+}
+
+func browserCDPTarget(subnet string, inner int) string {
+	return fmt.Sprintf("%s:%d", browserIP(subnet), inner)
 }
 
 func browserIP(subnet string) string {
