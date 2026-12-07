@@ -8,13 +8,13 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastian93921/artifex/intercept"
 )
 
 // Planner is the event-driven LLM planner (docs §4.3): each time the asset or
@@ -357,6 +357,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		sysBody += constraintBlock(ts, locale.FromContext(ctx)) // Inject operating constraints to bound exploration.
 	}
 	system, boundary := deferredSystem(sysBody, def)
+	// Foothold registry summary: volatile (heartbeats change), so it lands after
+	// the cache boundary and never invalidates the static prefix.
+	if fb := FootholdBlock(taskID, locale.FromContext(ctx)); fb != "" {
+		system = append(system, fb)
+	}
 	// Planner has no separate wall-clock budget. Clamp MaxDuration to the task's
 	// remaining time: timeout uses task settlement, MaxTurns uses per-run settlement.
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, 0)

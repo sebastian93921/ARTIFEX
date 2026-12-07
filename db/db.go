@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/config"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql driver ("pgx")
+	"github.com/sebastian93921/artifex/config"
 )
 
 //go:embed schema.sql
@@ -302,6 +302,9 @@ ON CONFLICT DO NOTHING`); err != nil {
 	if err := d.seedDefaultInterceptRulesV3(); err != nil {
 		return locale.Errorf("seed intercept rules v3: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV6(); err != nil {
+		return locale.Errorf("seed intercept rules v6: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return locale.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -345,7 +348,8 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"auto", "pentest", "worker"},
+	"api-recon":         {"auto", "pentest", "worker"},
+	"ai-llm-app-attack": {"auto", "pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
@@ -637,4 +641,34 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return locale.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v3", "done")
+}
+
+// footholdToolPattern matches the registry mutators. foothold_register installs
+// an access-preserving foothold, foothold_use opens an egress tunnel through a
+// compromised host, and revoke/purge change the cleanup state — all
+// operator-visible escalations. Read-only tools (foothold_list, and the
+// beat/history reads) stay ungated.
+//
+// Exported as a package const so the seeded regex is unit-testable without a DB.
+const footholdToolPattern = `^foothold_(?:register|update|revoke|purge|use)$`
+
+// seedDefaultInterceptRulesV6 gates the foothold registry mutators. With
+// full-auto red team OFF every call waits for a human; with it ON the guard's
+// automated approval releases exactly this whitelist (see server/footholds.go).
+func (d *DB) seedDefaultInterceptRulesV6() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v6"); v == "done" {
+		return nil
+	}
+	const name = "[Built-in] Foothold registry mutation"
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 122, 'tool_name', 'regex', $2, 'ask', $3, true, 180, 'allow'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name,
+		footholdToolPattern,
+		"Registering, using or cleaning up a persistent foothold changes access on the target; operator approval is required unless full-auto red team is enabled",
+	); err != nil {
+		return locale.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v6", "done")
 }

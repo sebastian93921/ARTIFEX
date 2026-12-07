@@ -252,7 +252,15 @@ type Manager struct {
 	engine *browserEngine
 	// restoreSandboxOverride detaches the persisted containment hook on Close.
 	restoreSandboxOverride func()
+
+	// onTerminal, when set, runs after a task wins its terminal transition
+	// (async, never blocking settlement). Used by the foothold registry to run
+	// task-scope cleanup so an exercise cannot leave artefacts behind.
+	onTerminal func(taskID int64)
 }
+
+// SetOnTerminal installs the terminal-task hook (called once at server start).
+func (m *Manager) SetOnTerminal(fn func(taskID int64)) { m.onTerminal = fn }
 
 // Settings keys the UI toggles at runtime.
 const (
@@ -289,6 +297,22 @@ const (
 	// noa replaces built-in compaction for planner, worker, main, and conversation agents.
 	// Read once per run; changes affect only subsequent runs.
 	settingNoaCompaction = "noa_compaction"
+	// Full-auto red team: the master switch behind the foothold registry
+	// (Foothold Registry / 上线列表). OFF by default. Turning it on requires the
+	// confirmation word (see putSettings) which is stored as an ack timestamp so
+	// the risk acceptance is auditable. Tasks may override per task
+	// (tasks.auto_redteam = '' | 'on' | 'off').
+	settingFullAutoRedteam = "full_auto_redteam"
+	// settingFullAutoRedteamAck stores the RFC3339 time the operator accepted the
+	// risk list. An enabled switch without an ack is treated as disabled.
+	settingFullAutoRedteamAck = "full_auto_redteam_ack"
+	// Foothold heartbeat / retention knobs.
+	settingFootholdBeatSeconds = "foothold_beat_seconds"
+	settingFootholdTTLHours    = "foothold_ttl_hours"
+	settingFootholdMaxPerTask  = "foothold_max_per_task"
+	// settingFootholdAutopurge runs a task-scope cleanup when a task reaches a
+	// terminal state, so an exercise cannot leave artefacts behind.
+	settingFootholdAutopurge = "foothold_autopurge_on_task_end"
 	// defaultWebSearchBackend is used when web search is on but no backend was picked.
 	defaultWebSearchBackend = "ddgs"
 	// deepSeekWebSearchBackend borrows the active LLM profile instead of its own
@@ -299,6 +323,13 @@ const (
 	// defaultConcurrencyLimit is the simultaneous-running-task cap when the feature
 	// is enabled but no explicit limit was saved.
 	defaultConcurrencyLimit = 5
+	// Foothold registry defaults. Heartbeat 5min keeps a live foothold visible
+	// without turning into detectable polling; TTL 48h bounds any artefact that
+	// an interrupted run forgot to purge; 8 live footholds per task is enough for
+	// a pivot chain and small enough that a runaway agent cannot carpet a network.
+	defaultFootholdBeatSeconds = 300
+	defaultFootholdTTL         = 48 * time.Hour
+	defaultFootholdMaxPerTask  = 8
 )
 
 // podmanContainmentOverride resolves the effective containment mode from the saved
@@ -623,6 +654,70 @@ func (m *Manager) NoaCompactionEnabled() bool {
 // the resolver reads it per run, so no rebuild is needed.
 func (m *Manager) SetNoaCompaction(on bool) error {
 	return m.pg.SetBool(settingNoaCompaction, on)
+}
+
+// FullAutoRedteam reports the master switch. It is only "on" when the setting
+// is true AND a risk-acknowledgement timestamp exists: an enabled switch with a
+// wiped ack row fails closed instead of silently arming the registry.
+func (m *Manager) FullAutoRedteam() bool {
+	if !m.pg.GetBool(settingFullAutoRedteam, false) {
+		return false
+	}
+	v, ok, err := m.pg.GetSetting(settingFullAutoRedteamAck)
+	return err == nil && ok && strings.TrimSpace(v) != ""
+}
+
+// FullAutoRedteamAck returns the stored acknowledgement timestamp (empty when
+// the operator never accepted the risk list).
+func (m *Manager) FullAutoRedteamAck() string {
+	v, _, _ := m.pg.GetSetting(settingFullAutoRedteamAck)
+	return v
+}
+
+// FootholdBeatSeconds is the default heartbeat interval for new footholds.
+func (m *Manager) FootholdBeatSeconds() int {
+	v, ok, err := m.pg.GetSetting(settingFootholdBeatSeconds)
+	if err != nil || !ok {
+		return defaultFootholdBeatSeconds
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 30 || n > 86400 {
+		return defaultFootholdBeatSeconds
+	}
+	return n
+}
+
+// FootholdTTL is how long a persistence artefact may live before the sweeper
+// marks it lost (and the operator is expected to purge it).
+func (m *Manager) FootholdTTL() time.Duration {
+	v, ok, err := m.pg.GetSetting(settingFootholdTTLHours)
+	if err != nil || !ok {
+		return defaultFootholdTTL
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 1 || n > 720 {
+		return defaultFootholdTTL
+	}
+	return time.Duration(n) * time.Hour
+}
+
+// FootholdMaxPerTask caps live footholds per task.
+func (m *Manager) FootholdMaxPerTask() int {
+	v, ok, err := m.pg.GetSetting(settingFootholdMaxPerTask)
+	if err != nil || !ok {
+		return defaultFootholdMaxPerTask
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 1 || n > 100 {
+		return defaultFootholdMaxPerTask
+	}
+	return n
+}
+
+// FootholdAutopurge reports whether a terminal task should trigger a
+// task-scope cleanup automatically.
+func (m *Manager) FootholdAutopurge() bool {
+	return m.pg.GetBool(settingFootholdAutopurge, true)
 }
 
 // LLMPoolEnabled reports whether LLM failover is on (off by default;
@@ -1544,6 +1639,11 @@ func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) 
 		})
 	}
 	m.mu.Unlock()
+	// Terminal side effects run after settlement has been decided, on their own
+	// goroutine: cleanup must never delay or fail a task transition.
+	if m.onTerminal != nil {
+		go m.onTerminal(n)
+	}
 	return true, nil
 }
 

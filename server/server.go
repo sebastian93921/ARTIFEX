@@ -24,6 +24,7 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 	"github.com/sebastian93921/artifex/agent"
 	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastian93921/artifex/foothold"
 	"github.com/sebastian93921/artifex/intercept"
 	"github.com/sebastian93921/artifex/llmpool"
 	"github.com/sebastian93921/artifex/llmrec"
@@ -46,6 +47,12 @@ type Server struct {
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
+
+	// footholdTunnels owns the per-task ssh -D egress tunnels used when a task
+	// routes its traffic through a registered foothold; brief caches the prompt
+	// summary of the registry (see footholds.go).
+	footholdTunnels *foothold.Tunnels
+	brief           footholdBriefCache
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
@@ -164,6 +171,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
 	s.initSideQuestions()
+	// Foothold registry: store, policy, prompt brief, auto-approval hook,
+	// heartbeat sweeper and terminal-task cleanup. Inert until the switch is on.
+	s.startFootholdRuntime()
 	// Circuit thresholds/cooldown are hot-path failure settings. Push the global retry policy into Registry
 	// at startup and again whenever saveLLMRetryPolicy saves changes.
 	s.applyRetryPolicy()
@@ -815,6 +825,23 @@ func (s *Server) Handler() http.Handler {
 	s.registerFindingTraffic(mux)
 	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
+	// Foothold registry (Foohold Registry / 上线列表): persistent record of assets
+	// the agent controls, their heartbeat, capabilities and cleanup state.
+	mux.HandleFunc("GET /api/footholds", s.listFootholds)
+	mux.HandleFunc("GET /api/footholds/meta", s.footholdMeta)
+	mux.HandleFunc("GET /api/footholds/summary", s.footholdSummaryAPI)
+	mux.HandleFunc("GET /api/footholds/purges", s.listFootholdPurges)
+	mux.HandleFunc("POST /api/footholds/purge", s.purgeFootholdsAPI)
+	mux.HandleFunc("GET /api/footholds/{id}", s.getFoothold)
+	mux.HandleFunc("POST /api/footholds/{id}/appraise", s.appraiseFootholdAPI)
+	mux.HandleFunc("GET /api/footholds/{id}/appraisals", s.footholdAppraisalsAPI)
+	mux.HandleFunc("PUT /api/footholds/{id}/tier", s.setFootholdTierAPI)
+	mux.HandleFunc("PUT /api/footholds/{id}/ttps", s.setFootholdTTPsAPI)
+	mux.HandleFunc("GET /api/footholds/{id}/beats", s.footholdBeats)
+	mux.HandleFunc("POST /api/footholds/{id}/probe", s.probeFoothold)
+	mux.HandleFunc("POST /api/footholds/{id}/revoke", s.revokeFoothold)
+	mux.HandleFunc("POST /api/footholds/{id}/use", s.useFoothold)
+	mux.HandleFunc("DELETE /api/footholds/tunnel", s.stopFootholdTunnel)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/retests", s.listFindingRetests)
 	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
@@ -3414,6 +3441,15 @@ func (s *Server) settingsPayload() map[string]any {
 		// Experimental noa model-driven compaction is off by default. It replaces built-in compaction for
 		// all four platform agent roles; read once per run, affecting subsequently started runs.
 		"noa_compaction": s.m.NoaCompactionEnabled(),
+		// Full-auto red team (foothold registry). The ack timestamp proves the
+		// operator read the risk list; enabled=false with an ack is a normal
+		// "reviewed, currently off" state.
+		"full_auto_redteam":              s.m.FullAutoRedteam(),
+		"full_auto_redteam_ack":          s.m.FullAutoRedteamAck(),
+		"foothold_beat_seconds":          s.m.FootholdBeatSeconds(),
+		"foothold_ttl_hours":             int(s.m.FootholdTTL().Hours()),
+		"foothold_max_per_task":          s.m.FootholdMaxPerTask(),
+		"foothold_autopurge_on_task_end": s.m.FootholdAutopurge(),
 		// Global finding-notification settings. Individual channels are managed separately through /api/notify/*;
 		// only the three settings shared across all channels belong here.
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
@@ -3498,6 +3534,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyEnabled    *bool   `json:"notify_enabled"`
 		NotifyBaseURL    *string `json:"notify_public_base_url"`
 		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
+		// Full-auto red team (foothold registry). Enabling requires the
+		// confirmation word in the same request; the value is ack-gated so a
+		// bare boolean flip cannot arm it. Knobs are read per heartbeat.
+		FullAutoRedteam    *bool   `json:"full_auto_redteam"`
+		FullAutoRedteamAck *string `json:"full_auto_redteam_confirm"`
+		FootholdBeatSecs   *int    `json:"foothold_beat_seconds"`
+		FootholdTTLHours   *int    `json:"foothold_ttl_hours"`
+		FootholdMaxPerTask *int    `json:"foothold_max_per_task"`
+		FootholdAutopurge  *bool   `json:"foothold_autopurge_on_task_end"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, 400, err)
@@ -3530,6 +3575,77 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.NoaCompaction != nil {
 		// Per-run resolvers apply changes to subsequent runs without applyLLM reconstruction.
 		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
+			writeError(w, 500, err)
+			return
+		}
+	}
+	if req.FullAutoRedteam != nil {
+		// Enabling is the dangerous direction: require the confirmation word in
+		// the same request and record when it was accepted. Disabling is always
+		// allowed and never needs the word.
+		if *req.FullAutoRedteam {
+			given := ""
+			if req.FullAutoRedteamAck != nil {
+				given = strings.TrimSpace(*req.FullAutoRedteamAck)
+			}
+			if given != FullAutoRedteamConfirmWord {
+				writeErr(w, 400, locale.Text(responseLanguage(w),
+					"enabling full auto red team requires the confirmation word: ")+FullAutoRedteamConfirmWord)
+				return
+			}
+			if err := s.m.pg.SetBool(settingFullAutoRedteam, true); err != nil {
+				writeError(w, 500, err)
+				return
+			}
+			if err := s.m.pg.SetSetting(settingFullAutoRedteamAck, time.Now().UTC().Format(time.RFC3339)); err != nil {
+				writeError(w, 500, err)
+				return
+			}
+			log.Printf("[foothold] full-auto red team ENABLED by operator (risk acknowledgement recorded)")
+		} else {
+			if err := s.m.pg.SetBool(settingFullAutoRedteam, false); err != nil {
+				writeError(w, 500, err)
+				return
+			}
+			log.Printf("[foothold] full-auto red team disabled by operator")
+		}
+		s.invalidateFootholdBrief()
+	}
+	if req.FootholdBeatSecs != nil {
+		n := *req.FootholdBeatSecs
+		if n < 30 || n > 86400 {
+			writeErr(w, 400, locale.Text(responseLanguage(w), "foothold heartbeat interval must be 30-86400 seconds"))
+			return
+		}
+		if err := s.m.pg.SetSetting(settingFootholdBeatSeconds, strconv.Itoa(n)); err != nil {
+			writeError(w, 500, err)
+			return
+		}
+	}
+	if req.FootholdTTLHours != nil {
+		n := *req.FootholdTTLHours
+		if n < 1 || n > 720 {
+			writeErr(w, 400, locale.Text(responseLanguage(w), "foothold TTL must be 1-720 hours"))
+			return
+		}
+		if err := s.m.pg.SetSetting(settingFootholdTTLHours, strconv.Itoa(n)); err != nil {
+			writeError(w, 500, err)
+			return
+		}
+	}
+	if req.FootholdMaxPerTask != nil {
+		n := *req.FootholdMaxPerTask
+		if n < 1 || n > 100 {
+			writeErr(w, 400, locale.Text(responseLanguage(w), "foothold per-task limit must be 1-100"))
+			return
+		}
+		if err := s.m.pg.SetSetting(settingFootholdMaxPerTask, strconv.Itoa(n)); err != nil {
+			writeError(w, 500, err)
+			return
+		}
+	}
+	if req.FootholdAutopurge != nil {
+		if err := s.m.pg.SetBool(settingFootholdAutopurge, *req.FootholdAutopurge); err != nil {
 			writeError(w, 500, err)
 			return
 		}

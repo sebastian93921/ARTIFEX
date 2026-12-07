@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"github.com/sebastian93921/artifex/locale"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastian93921/artifex/intercept"
 )
 
 // MainAgent is the thin human-interface orchestrator (docs §4.2 / §7). The human
@@ -120,6 +120,11 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	ctx = WithBrowserShots(ctx, m.workDir, mainDir)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
 	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir, locale.FromContext(ctx)), def)
+	// Foothold registry summary: the chat agent must be able to answer "what do we
+	// already own" and drive cleanup, so it sees the same block as the others.
+	if fb := FootholdBlock(taskID, locale.FromContext(ctx)); fb != "" {
+		system = append(system, fb)
+	}
 	opts := agentcore.Options{
 		Provider:        m.prov,
 		SystemPrompt:    append(system, outputLanguageInstruction(locale.FromContext(ctx))),

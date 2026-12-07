@@ -27,6 +27,10 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Name   *string `json:"name"`
 		Pinned *bool   `json:"pinned"`
+		// AutoRedteam overrides the global full-auto-red-team switch for this
+		// task: "" = inherit, "on" = force on (still requires the global risk
+		// acknowledgement), "off" = force off.
+		AutoRedteam *string `json:"auto_redteam"`
 	}
 	if err := decode(w, r, &request); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -37,9 +41,17 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if request.Name == nil && request.Pinned == nil {
-		writeErr(w, http.StatusBadRequest, "Provide at least name or pinned")
+	if request.Name == nil && request.Pinned == nil && request.AutoRedteam == nil {
+		writeErr(w, http.StatusBadRequest, "Provide at least name, pinned, or auto_redteam")
 		return
+	}
+	if request.AutoRedteam != nil {
+		v, err := db.NormalizeAutoRedteam(*request.AutoRedteam)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, locale.Text(responseLanguage(w), err.Error()))
+			return
+		}
+		request.AutoRedteam = &v
 	}
 	if request.Name != nil {
 		name := strings.TrimSpace(*request.Name)
@@ -53,7 +65,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Name = &name
 	}
-	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned})
+	task, err := s.m.UpdateTaskMetadata(taskID, db.TaskPatch{Name: request.Name, Pinned: request.Pinned, AutoRedteam: request.AutoRedteam})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
