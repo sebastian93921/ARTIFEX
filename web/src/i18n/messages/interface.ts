@@ -2888,7 +2888,12 @@ export const en = {
   "m2886": "Stock Chromium",
   "m2887": "Patchright (stealth)",
   "m2888": "Browser engine saved",
-  "m2889": "Screenshot"
+  "m2889": "Screenshot",
+  "m2890": "Podman containment",
+  "m2891": "Enabled",
+  "m2892": "Disabled",
+  "m2893": "Podman containment enabled",
+  "m2894": "Podman containment disabled"
 };
 
 // Traditional Chinese catalog. Same keys as en; missing keys fall back to en at flatten time.
@@ -5781,5 +5786,10 @@ export const zh: Record<keyof typeof en, string> = {
   "m2886": "標準 Chromium",
   "m2887": "Patchright（隱匿）",
   "m2888": "瀏覽器引擎已儲存",
-  "m2889": "截圖"
+  "m2889": "截圖",
+  "m2890": "Podman 容器隔離",
+  "m2891": "已啟用",
+  "m2892": "已停用",
+  "m2893": "已啟用 Podman 容器隔離",
+  "m2894": "已停用 Podman 容器隔離"
 };

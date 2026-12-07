@@ -22,6 +22,7 @@ import (
 	"github.com/sebastian93921/artifex/guard"
 	"github.com/sebastian93921/artifex/intercept"
 	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastian93921/artifex/sandbox"
 	"github.com/sebastian93921/artifex/traffic"
 )
 
@@ -249,6 +250,8 @@ type Manager struct {
 	globalProxy string
 	// engine is the optional stealth sidecar (nil in bare test managers).
 	engine *browserEngine
+	// restoreSandboxOverride detaches the persisted containment hook on Close.
+	restoreSandboxOverride func()
 }
 
 // Settings keys the UI toggles at runtime.
@@ -267,9 +270,12 @@ const (
 	// settingBrowserEngine selects the browser MCP's engine: chromium (stock) or
 	// patchright (stealth sidecar over CDP).
 	settingBrowserEngine = "browser_engine"
-	settingWorkers       = "workers"
-	settingSlotLease     = "slot_lease"
-	settingLLMRecord     = "llm_record"
+	// settingPodmanContainment overrides ARTIFEX_SANDBOX_EXEC at runtime; absent
+	// leaves the environment default in force.
+	settingPodmanContainment = "podman_containment"
+	settingWorkers           = "workers"
+	settingSlotLease         = "slot_lease"
+	settingLLMRecord         = "llm_record"
 	// LLM failover is disabled by default. When enabled, agents using the globally active profile
 	// switch to the next profile on insufficient balance, invalid keys, rate limits, or service failures.
 	// settingLLMPoolBindFallback matters only with failover enabled. By default, an explicit agent/task
@@ -294,6 +300,48 @@ const (
 	// is enabled but no explicit limit was saved.
 	defaultConcurrencyLimit = 5
 )
+
+// podmanContainmentOverride resolves the effective containment mode from the saved
+// setting. ok=false (absent or unreadable) defers to ARTIFEX_SANDBOX_EXEC.
+func (m *Manager) podmanContainmentOverride() (enabled, ok bool) {
+	if m.pg == nil {
+		return false, false
+	}
+	return containmentOverride(m.pg.GetSetting(settingPodmanContainment))
+}
+
+// containmentOverride interprets a stored setting lookup; only an explicit
+// boolean is authoritative, so an absent or malformed value keeps the env default.
+func containmentOverride(raw string, present bool, err error) (enabled, ok bool) {
+	if err != nil || !present {
+		return false, false
+	}
+	return parseSettingBool(raw)
+}
+
+// parseSettingBool reports a stored boolean and whether it is authoritative.
+func parseSettingBool(v string) (value, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1":
+		return true, true
+	case "false", "0":
+		return false, true
+	}
+	return false, false
+}
+
+// PodmanContainment reports the effective container-sandbox mode: the saved
+// setting when present, otherwise the startup environment default.
+func (m *Manager) PodmanContainment() bool { return sandbox.Enabled() }
+
+// SetPodmanContainment persists the runtime containment toggle and reconciles the
+// browser sidecar: the old one stops and the newly selected mode starts. Both
+// this and SetBrowserEngine funnel through SetBrowserRuntime so one settings save
+// launches exactly one reconciliation. Callers rebuild agents afterwards so the
+// MCP respawns with the new launch args.
+func (m *Manager) SetPodmanContainment(on bool) error {
+	return m.SetBrowserRuntime(nil, &on)
+}
 
 // ConcurrencyLimit returns whether the simultaneous-running-task cap is enabled and
 // its limit (default 5 when enabled but unset). limit is always >=1 when enabled.
@@ -422,6 +470,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		log.Printf("[llmusage] create table: %v", err)
 	}
 	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg), engine: newBrowserEngine()}
+	m.restoreSandboxOverride = sandbox.SetEnabledOverride(m.podmanContainmentOverride)
 	browserEngineEnsure = m.EnsureBrowserEngine
 	if proxyAddr != "" {
 		var tr *traffic.Traffic
@@ -876,8 +925,23 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	return nil
 }
 
+// managerShutdownTimeout bounds the process-wide sandbox sweep on Close so a
+// wedged container runtime cannot hang shutdown.
+const managerShutdownTimeout = 45 * time.Second
+
 func (m *Manager) Close() error {
+	// Stop the browser first so its sandbox containers and network are released
+	// before the shared sandbox teardown sweeps remaining sessions. Both teardowns
+	// run on a fresh bounded context: Close may itself be called from a cancelled
+	// request context and must still release containers.
 	m.shutdownBrowserEngine()
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), managerShutdownTimeout)
+	sandbox.Default.CloseAll(closeCtx)
+	cancelClose()
+	if m.restoreSandboxOverride != nil {
+		m.restoreSandboxOverride()
+		m.restoreSandboxOverride = nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {
