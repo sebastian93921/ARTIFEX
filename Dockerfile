@@ -53,6 +53,11 @@ COPY --from=backend /artifex-egress /app/artifex-egress
 COPY start.sh /app/start.sh
 COPY browser_engine/ /app/browser_engine/
 COPY scripts/browser_engine_smoke.py /app/scripts/browser_engine_smoke.py
+# Remote MCP runtime: the official Streamable HTTP SDK server, reachable only
+# over loopback. The Go server owns /mcp and proxies to this process.
+COPY adapters/agent/package.json adapters/agent/package-lock.json /app/adapters/agent/
+RUN cd /app/adapters/agent && npm ci --omit=dev && npm cache clean --force
+COPY adapters/agent/src /app/adapters/agent/src
 RUN chmod +x /app/artifex /app/artifex-egress /app/start.sh
 COPY skills/ /app/skills/
 COPY LICENSE /app/LICENSE

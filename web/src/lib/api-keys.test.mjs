@@ -378,3 +378,53 @@ test("revoke requires confirmation, cancel sends nothing, failed revoke stays op
   assert.equal(reads, 2);
   assert.equal(ui.button(en.apiKeyRevoke).props.disabled, true);
 });
+
+test("MCP scopes are opt-in and mcp:write implies mcp:read", async () => {
+  const requests = [];
+  const ui = mount({
+    createAPIKey: async (input) => {
+      requests.push(input);
+      return { ...metadata, key: secret };
+    },
+  });
+  await ui.flush();
+  nameKey(ui);
+  assert.equal(ui.byId("api-key-mcp-read").props.checked, false);
+  assert.equal(ui.byId("api-key-mcp-write").props.checked, false);
+  ui.byId("api-key-mcp-read").props.onCheckedChange(true);
+  ui.render();
+  ui.byId("api-key-mcp-write").props.onCheckedChange(true);
+  ui.render();
+  await submit(ui);
+  ui.render();
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].scopes)), ["tasks:read", "mcp:read", "mcp:write"]);
+  // Turning MCP read off drops the write scope with it.
+  ui.button(en.apiKeyDismiss).props.onClick();
+  ui.render();
+  ui.byId("api-key-mcp-read").props.onCheckedChange(false);
+  ui.render();
+  assert.equal(ui.byId("api-key-mcp-write").props.checked, false);
+});
+
+test("an MCP-only key is possible and an empty permission set is refused", async () => {
+  const requests = [];
+  const ui = mount({
+    createAPIKey: async (input) => {
+      requests.push(input);
+      return { ...metadata, key: secret };
+    },
+  });
+  await ui.flush();
+  nameKey(ui);
+  ui.byId("api-key-tasks-read").props.onCheckedChange(false);
+  ui.render();
+  await submit(ui);
+  ui.render();
+  assert.match(ui.text(), /at least one permission/);
+  assert.equal(requests.length, 0);
+  ui.byId("api-key-mcp-read").props.onCheckedChange(true);
+  ui.render();
+  await submit(ui);
+  ui.render();
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].scopes)), ["mcp:read"]);
+});

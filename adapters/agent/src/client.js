@@ -1,6 +1,6 @@
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
-export function configFromEnv(env = process.env) {
+function baseConfig(env) {
   const baseURL = new URL(env.ARTIFEX_URL || "http://127.0.0.1:8787");
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(baseURL.hostname);
   if ((baseURL.protocol !== "https:" && !(baseURL.protocol === "http:" && loopback)) ||
@@ -13,13 +13,33 @@ export function configFromEnv(env = process.env) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) {
     throw new Error("ARTIFEX_TIMEOUT_MS must be an integer from 1 to 120000.");
   }
+  return { baseURL, language, timeoutMs };
+}
+
+// Local clients (the Pi extension) authenticate once and keep writes opt-in.
+export function configFromEnv(env = process.env) {
+  const base = baseConfig(env);
   const token = env.ARTIFEX_TOKEN || "";
   if (/[\r\n]/.test(token)) throw new Error("ARTIFEX_TOKEN must not contain line breaks.");
   if (env.ARTIFEX_ALLOW_WRITES && !["true", "false"].includes(env.ARTIFEX_ALLOW_WRITES)) {
     throw new Error("ARTIFEX_ALLOW_WRITES must be true or false.");
   }
-  return { baseURL, language, timeoutMs, token, password: env.ARTIFEX_PASSWORD || "",
+  return { ...base, token, password: env.ARTIFEX_PASSWORD || "",
     allowWrites: env.ARTIFEX_ALLOW_WRITES === "true" };
+}
+
+// The remote MCP runtime never holds a credential of its own: every request
+// carries the caller's API key, so no token or password is read from the
+// environment here.
+export function serverConfigFromEnv(env = process.env) {
+  const base = baseConfig(env);
+  const raw = (env.ARTIFEX_MCP_ADDR || "127.0.0.1:8790").trim();
+  const match = /^(\[::1\]|127\.0\.0\.1|localhost):([0-9]{1,5})$/.exec(raw);
+  const port = match ? Number(match[2]) : NaN;
+  if (!match || !Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error("ARTIFEX_MCP_ADDR must be a loopback host:port, for example 127.0.0.1:8790.");
+  }
+  return { ...base, host: match[1], port, token: "", password: "", allowWrites: false };
 }
 
 export class ARTIFEXClient {
@@ -85,7 +105,7 @@ export class ARTIFEXClient {
       try { result = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
       catch { throw new Error(`ARTIFEX returned a non-JSON response (HTTP ${response.status}).`); }
       if (!response.ok) {
-        const hint = response.status === 401 ? " Sign in again or replace the expired token." : "";
+        const hint = response.status === 401 ? " Replace or re-enable the API key." : "";
         const detail = typeof result?.error === "string" ? this.redact(result.error).slice(0, 500) : "Request failed";
         throw new Error(`ARTIFEX HTTP ${response.status}: ${detail}.${hint}`);
       }

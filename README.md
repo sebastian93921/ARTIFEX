@@ -279,11 +279,13 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 
 ### Coding-agent integration
 
-Claude Code, Codex and Pi can create tasks, read progress, coverage and findings through the
-[agent adapter](adapters/agent/README.md). Claude Code/Codex use local stdio MCP; Pi uses a native
-extension. Reads are enabled by default, with task creation and pause/resume explicitly enabled
-through configuration. The adapter uses the existing authenticated API and keeps ARTIFEX's
-internal agents and model configuration intact.
+Claude Code, Codex, Hermes and Pi can create tasks, read progress, coverage and findings through the
+[agent adapter](adapters/agent/README.md). MCP clients use the remote Streamable HTTP endpoint at
+`/mcp` on the console origin, authenticated with an ARTIFEX API key (`mcp:read`, plus `mcp:write` for
+task creation and pause/resume); there is no stdio MCP entrypoint. Pi uses a native extension. The
+adapter forwards the caller's own key, so scopes, task ownership, expiry and revocation apply to MCP
+calls exactly as they do to the REST API, and ARTIFEX's internal agents and model configuration stay
+intact.
 
 **Database** (`config.json`, or override with the environment variable `ARTIFEX_PG_DSN`):
 

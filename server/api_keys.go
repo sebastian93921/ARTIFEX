@@ -17,6 +17,34 @@ import (
 
 const apiKeyPrefix = "artifex_key_"
 
+// API-key scopes. tasks:* cover the task REST surface; mcp:* authorise the
+// remote MCP endpoint (/mcp) and the extra routes its tools need. A key only
+// reaches /mcp when it carries mcp:read, so tasks:* keys never gain MCP access.
+const (
+	scopeTasksRead  = "tasks:read"
+	scopeTasksWrite = "tasks:write"
+	scopeMCPRead    = "mcp:read"
+	scopeMCPWrite   = "mcp:write"
+	maxAPIKeyScopes = 4
+)
+
+func validAPIKeyScopes(scopes []string) bool {
+	seen := map[string]bool{}
+	for _, scope := range scopes {
+		switch scope {
+		case scopeTasksRead, scopeTasksWrite, scopeMCPRead, scopeMCPWrite:
+		default:
+			return false
+		}
+		if seen[scope] {
+			return false
+		}
+		seen[scope] = true
+	}
+	// mcp:write alone would grant writes without the read surface they build on.
+	return !seen[scopeMCPWrite] || seen[scopeMCPRead]
+}
+
 type apiPrincipalContextKey struct{}
 
 func apiKeyPrincipal(r *http.Request) *db.APIKey {
@@ -59,17 +87,13 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil || len(req.Name) > 200 || len(req.Scopes) == 0 || len(req.Scopes) > 2 {
+	if err := decoder.Decode(&req); err != nil || len(req.Name) > 200 || len(req.Scopes) == 0 || len(req.Scopes) > maxAPIKeyScopes {
 		writeErr(w, 400, "Invalid API key request")
 		return
 	}
-	seen := map[string]bool{}
-	for _, scope := range req.Scopes {
-		if (scope != "tasks:read" && scope != "tasks:write") || seen[scope] {
-			writeErr(w, 400, "Invalid or duplicate scope")
-			return
-		}
-		seen[scope] = true
+	if !validAPIKeyScopes(req.Scopes) {
+		writeErr(w, 400, "Invalid or duplicate scope")
+		return
 	}
 	if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
 		writeErr(w, 400, "Expiry must be in the future")
@@ -130,39 +154,31 @@ func (s *Server) revokeAPIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authenticateKeyRequest(w http.ResponseWriter, r *http.Request, h http.Handler, raw string) {
-	if !strings.HasPrefix(raw, apiKeyPrefix) || len(raw) != len(apiKeyPrefix)+64 {
-		writeErr(w, 401, "Invalid API key")
+	k, ok := s.authenticateAPIKey(w, r, raw)
+	if !ok {
 		return
 	}
-	if s.m == nil || s.m.pg == nil {
-		writeErr(w, 503, "Key storage unavailable")
-		return
-	}
-	k, err := s.m.pg.AuthenticateAPIKey(r.Context(), apiKeyHash(raw))
-	if err != nil {
-		writeErr(w, 503, "Key storage unavailable")
-		return
-	}
-	if k == nil || k.Owner != "ARTIFEX" {
-		writeErr(w, 401, "Invalid or expired API key")
-		return
-	}
-	scope := apiKeyRouteScope(r.Method, r.URL.Path)
-	if scope == "" {
+	scopes := apiKeyRouteScopes(r.Method, r.URL.Path)
+	if len(scopes) == 0 {
 		writeErr(w, 403, "API key is not permitted on this endpoint")
 		return
 	}
 	permitted := false
-	for _, v := range k.Scopes {
-		if v == scope {
-			permitted = true
+	for _, want := range scopes {
+		for _, v := range k.Scopes {
+			if v == want {
+				permitted = true
+			}
 		}
 	}
 	if !permitted {
 		writeErr(w, 403, "API key scope is insufficient")
 		return
 	}
-	if r.URL.Path != "/api/tasks" {
+	// Task ownership is enforced only on the task sub-routes: exploration
+	// findings are not task-scoped, and the segment after /api/tasks/ is a
+	// task ID everywhere else.
+	if r.URL.Path != "/api/tasks" && strings.HasPrefix(r.URL.Path, "/api/tasks/") {
 		id := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/tasks/"), "/")[0]
 		owned, err := s.m.pg.TaskOwnedBy(r.Context(), id, k.Owner)
 		if err != nil {
@@ -177,41 +193,100 @@ func (s *Server) authenticateKeyRequest(w http.ResponseWriter, r *http.Request, 
 	h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), apiPrincipalContextKey{}, k)))
 }
 
-func apiKeyRouteScope(method, path string) string {
+// authenticateAPIKey validates the raw artifex_key_* credential. Both the REST
+// middleware and the /mcp endpoint share it so revocation, expiry and owner
+// checks stay identical across surfaces.
+func (s *Server) authenticateAPIKey(w http.ResponseWriter, r *http.Request, raw string) (*db.APIKey, bool) {
+	if !strings.HasPrefix(raw, apiKeyPrefix) || len(raw) != len(apiKeyPrefix)+64 {
+		writeErr(w, 401, "Invalid API key")
+		return nil, false
+	}
+	if s.m == nil || s.m.pg == nil {
+		writeErr(w, 503, "Key storage unavailable")
+		return nil, false
+	}
+	k, err := s.m.pg.AuthenticateAPIKey(r.Context(), apiKeyHash(raw))
+	if err != nil {
+		writeErr(w, 503, "Key storage unavailable")
+		return nil, false
+	}
+	if k == nil || k.Owner != "ARTIFEX" {
+		writeErr(w, 401, "Invalid or expired API key")
+		return nil, false
+	}
+	return k, true
+}
+
+// apiKeyRouteScopes returns the scopes that authorise one API-key request, or
+// nil when the route is outside the key surface. mcp:read/mcp:write cover the
+// endpoints the remote MCP tools need (coverage, findings, task control, task
+// creation) while the pre-existing tasks:* mappings are unchanged.
+func apiKeyRouteScopes(method, path string) []string {
 	if path == "/api/tasks" {
 		if method == "GET" {
-			return "tasks:read"
+			return []string{scopeTasksRead, scopeMCPRead}
 		}
 		if method == "POST" {
-			return "tasks:write"
+			return []string{scopeTasksWrite, scopeMCPWrite}
 		}
-		return ""
+		return nil
+	}
+	if method == "GET" {
+		if path == "/api/exploration/findings" {
+			return []string{scopeMCPRead}
+		}
+		if id, ok := singleNumericSegment(path, "/api/exploration/findings/"); ok && id != "" {
+			return []string{scopeMCPRead}
+		}
 	}
 	if !strings.HasPrefix(path, "/api/tasks/") {
-		return ""
+		return nil
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/api/tasks/"), "/")
 
 	id, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != parts[0] {
-		return ""
+		return nil
 	}
-	if method == "POST" && len(parts) == 2 && parts[1] == "cancel" {
-		return "tasks:write"
+	if method == "POST" && len(parts) == 2 {
+		switch parts[1] {
+		case "cancel":
+			return []string{scopeTasksWrite}
+		case "control":
+			return []string{scopeMCPWrite}
+		}
+		return nil
 	}
 	if method != "GET" {
-		return ""
+		return nil
+	}
+	if len(parts) == 2 && parts[1] == "coverage" {
+		return []string{scopeMCPRead}
 	}
 	if len(parts) == 1 || (len(parts) == 2 && (parts[1] == "status" || parts[1] == "report" || parts[1] == "findings")) {
-		return "tasks:read"
+		return []string{scopeTasksRead, scopeMCPRead}
 	}
 	if len(parts) == 3 && parts[1] == "findings" {
 		fid, err := strconv.ParseInt(parts[2], 10, 64)
 		if err == nil && fid > 0 && strconv.FormatInt(fid, 10) == parts[2] {
-			return "tasks:read"
+			return []string{scopeTasksRead, scopeMCPRead}
 		}
 	}
-	return ""
+	return nil
+}
+
+// singleNumericSegment reports whether path is exactly prefix followed by one
+// positive integer segment.
+func singleNumericSegment(path, prefix string) (string, bool) {
+	if !strings.HasPrefix(path, prefix) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(path, prefix)
+	n, err := strconv.ParseInt(rest, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != rest {
+		return "", false
+	}
+	return rest, true
 }
 
 func (s *Server) taskStatusAPI(w http.ResponseWriter, r *http.Request) {
