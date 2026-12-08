@@ -1225,6 +1225,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_retest_queue_active ON conver
 CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_retest_queue_running ON conversation_retest_queue(parent_conversation_id)
     WHERE status='running';
 
+-- Files an agent explicitly published from its per-conversation workspace. The
+-- unique path keeps a re-published report on one card; rows die with the thread.
+CREATE TABLE IF NOT EXISTS conversation_artifacts (
+    id              BIGSERIAL PRIMARY KEY,
+    conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    path            TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    size            BIGINT NOT NULL,
+    mime            TEXT NOT NULL DEFAULT 'application/octet-stream',
+    title           TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_artifacts_path ON conversation_artifacts(conversation_id, path);
+
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_evidence_version BIGINT NOT NULL DEFAULT 0;
 

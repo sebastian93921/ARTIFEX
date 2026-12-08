@@ -3928,6 +3928,24 @@ export const conversationMessages: Record<number, Activity[]> = {
       get summary() { return swt("interface.m2729"); },
     set summary(value: string) { Object.defineProperty(this, "summary", { value, writable: true, enumerable: true, configurable: true }); },
     },
+    {
+      seq: 10,
+      worker: "workspace",
+      ts: T("2026-07-26T03:40:12Z"),
+      kind: "artifact",
+      summary: "report.html",
+      metadata: {
+        artifact: {
+          artifact_id: 1,
+          name: "report.html",
+          path: "reports/report.html",
+          size: 4821,
+          mime: "text/html",
+          title: "Demo assessment report",
+          preview: "html",
+        },
+      },
+    },
   ],
   2: [
     {

@@ -19,6 +19,7 @@ import type {
   CompanyScopeRule,
   Conversation,
   ConversationRetest,
+  ConversationArtifact,
   EvidenceBodyPreview,
   FindingRetest,
   FindingTraffic,
@@ -55,6 +56,80 @@ const mockRetests: FindingRetest[] = [];
 const mockRetestMessages: Record<number, Activity[]> = {};
 // Sequential child retest queues keyed by parent conversation id (chat page).
 const mockConversationRetests: Record<number, ConversationRetest[]> = {};
+
+// Demo workspace per conversation: the artifact card, the tree and cleanup all
+// read this one map so the mock behaves like the real confined workspace.
+type MockWorkspaceEntry = {
+  name: string;
+  path: string;
+  dir: boolean;
+  size: number;
+  mtime: number;
+  preview?: "html" | "image" | "text" | "download";
+};
+const mockWorkspaceFiles = new Map<number, MockWorkspaceEntry[]>();
+
+function mockWorkspaceTree(conversationID: number): MockWorkspaceEntry[] {
+  let entries = mockWorkspaceFiles.get(conversationID);
+  if (!entries) {
+    const now = Date.now();
+    entries = [
+      { name: "notes.md", path: "notes.md", dir: false, size: 312, mtime: now, preview: "text" },
+      { name: "reports", path: "reports", dir: true, size: 0, mtime: now },
+      { name: "report.html", path: "reports/report.html", dir: false, size: 4821, mtime: now, preview: "html" },
+      { name: "uploads", path: "uploads", dir: true, size: 0, mtime: now },
+    ];
+    mockWorkspaceFiles.set(conversationID, entries);
+  }
+  return entries;
+}
+
+function mockWorkspace(conversationID: number, dir: string) {
+  const clean = dir.replace(/^\/+|\/+$/g, "");
+  const entries = mockWorkspaceTree(conversationID);
+  const prefix = clean ? `${clean}/` : "";
+  const visible = entries
+    .filter((entry) => {
+      if (!entry.path.startsWith(prefix)) return false;
+      const rest = entry.path.slice(prefix.length);
+      return rest !== "" && !rest.includes("/");
+    })
+    .map((entry) => ({ ...entry }));
+  const files = entries.filter((entry) => !entry.dir);
+  return {
+    path: clean,
+    entries: visible,
+    truncated: false,
+    stats: {
+      files: files.length,
+      dirs: entries.filter((entry) => entry.dir).length,
+      bytes: files.reduce((sum, entry) => sum + entry.size, 0),
+      artifacts: files.some((entry) => entry.path === "reports/report.html") ? 1 : 0,
+    },
+    limits: { max_files: 200, max_bytes: 25 * 1024 * 1024, max_list_entries: 500 },
+  };
+}
+
+function mockArtifacts(conversationID: number): ConversationArtifact[] {
+  const report = mockWorkspaceTree(conversationID).find((entry) => entry.path === "reports/report.html");
+  if (!report) return [];
+  return [
+    {
+      id: 1,
+      conversation_id: conversationID,
+      path: report.path,
+      name: report.name,
+      size: report.size,
+      mime: "text/html",
+      title: "Demo assessment report",
+      created_at: new Date(report.mtime).toISOString(),
+      updated_at: new Date(report.mtime).toISOString(),
+      preview: "html",
+      download_url: `/api/conversations/${conversationID}/artifacts/1/download`,
+      preview_url: `/api/conversations/${conversationID}/artifacts/1/preview`,
+    },
+  ];
+}
 
 // seedMockConversationRetests gives the demo chat one queue in mixed states so
 // the child-retest panel is visible without running a real retest.
@@ -2480,6 +2555,25 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (seg[0] === "conversations" && seg[2] === "retests" && seg.length === 3 && m === "GET") {
     return { retests: cloneDemoFixture(seedMockConversationRetests(Number(seg[1]))) };
+  }
+  // Conversation workspace: one sample HTML report plus a small folder tree.
+  if (seg[0] === "conversations" && seg[2] === "artifacts" && seg.length === 3 && m === "GET") {
+    return { artifacts: cloneDemoFixture(mockArtifacts(Number(seg[1]))) };
+  }
+  if (seg[0] === "conversations" && seg[2] === "workspace" && seg.length === 3 && m === "GET") {
+    return cloneDemoFixture(mockWorkspace(Number(seg[1]), String(q.get("path") ?? "")));
+  }
+  if (seg[0] === "conversations" && seg[2] === "workspace" && seg[3] === "clean" && m === "POST") {
+    const removed = mockWorkspaceFiles.get(Number(seg[1])) ?? [];
+    const bytes = removed.reduce((sum, entry) => sum + entry.size, 0);
+    mockWorkspaceFiles.set(Number(seg[1]), []);
+    return {
+      removed_files: removed.filter((entry) => !entry.dir).length,
+      removed_dirs: removed.filter((entry) => entry.dir).length,
+      removed_bytes: bytes,
+      errors: [],
+      stats: { files: 0, dirs: 0, bytes: 0, artifacts: 0 },
+    };
   }
 
   // ── tools ──

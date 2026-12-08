@@ -235,7 +235,7 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err)
 		return
 	}
-	s.removeConversationShots(c.ID)
+	s.removeConversationWorkspace(c.ID)
 	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
@@ -257,21 +257,16 @@ func (s *Server) cancelConversation(id int64) {
 	}
 }
 
-// removeConversationShots deletes the screenshots captured for a conversation's
-// chat session, leaving the rest of that session's workspace intact. Best-effort:
-// the conversation rows are already gone, so cleanup cannot fail the request.
-func (s *Server) removeConversationShots(id int64) {
+// removeConversationWorkspace deletes everything a conversation kept on disk:
+// its workspace (artifacts, uploads, screenshots, command output) and the joint
+// participants' session directories. Best-effort: the conversation rows are
+// already gone, so cleanup cannot fail the request.
+func (s *Server) removeConversationWorkspace(id int64) {
 	if s.m.dir == "" {
 		return
 	}
-	sessionDir := filepath.Join(s.m.dir, "sessions", s.convBusyKey(id))
-	_ = os.RemoveAll(agent.ChatShotDir(s.m.dir, s.convBusyKey(id)))
-	// Shots captured before the browser-shots/ subdirectory sit beside the session files.
-	legacy, _ := filepath.Glob(filepath.Join(sessionDir, "browser-*.png"))
-	for _, path := range legacy {
-		_ = os.Remove(path)
-	}
-	// Joint threads keep one session directory per participant.
+	_ = os.RemoveAll(filepath.Join(s.m.dir, "sessions", s.convBusyKey(id)))
+	// Joint threads historically kept one session directory per participant.
 	participantDirs, _ := filepath.Glob(filepath.Join(s.m.dir, "sessions", s.convBusyKey(id)+"-p-*"))
 	for _, dir := range participantDirs {
 		_ = os.RemoveAll(dir)
@@ -322,7 +317,7 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	deletedSet := make(map[int64]struct{}, len(deleted))
 	for _, id := range deleted {
 		deletedSet[id] = struct{}{}
-		s.removeConversationShots(id)
+		s.removeConversationWorkspace(id)
 	}
 	items := make([]conversationDeleteItem, 0, len(ids))
 	for _, id := range ids {
@@ -634,6 +629,10 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil {
 		webSearch = a.WebSearch
 	}
+	// Every participant of this conversation writes into one shared workspace so
+	// artifacts stay in a single, confined directory the UI can browse.
+	ctx = agent.WithWorkspaceRoot(ctx, s.conversationWorkspaceDir(c.ID))
+	_ = os.MkdirAll(s.conversationWorkspaceDir(c.ID), 0o755)
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
 			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] append activity failed: %v"), c.ID, err)

@@ -509,6 +509,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	s.chatAgent.SetWebSearch(s.m.WebSearchOpts())
 	s.chatAgent.SetGuard(s.chatGuard())
+	s.chatAgent.SetArtifactPublisher(s.publishConversationArtifact)
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
 	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
 	s.chatAgent.SetNoaEnabled(s.m.NoaCompactionEnabled) // Experimental noa compaction, read once per run.
@@ -680,6 +681,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
+	ca.SetArtifactPublisher(s.publishConversationArtifact)
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
 	ca.SetMaxTokens(maxTokensResolver(cfg))
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // Experimental noa compaction, read once per run.
@@ -924,6 +926,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/retests", s.listConversationRetests)
 	mux.HandleFunc("POST /api/conversations/{id}/retests/stop", s.stopConversationRetests)
 	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
+	// Conversation workspace: agents write files there; publish_artifact registers
+	// them. Every route is confined to the owning conversation's directory.
+	mux.HandleFunc("GET /api/conversations/{id}/artifacts", s.listConversationArtifacts)
+	mux.HandleFunc("GET /api/conversations/{id}/artifacts/{aid}/download", s.downloadConversationArtifact)
+	mux.HandleFunc("GET /api/conversations/{id}/artifacts/{aid}/preview", s.previewConversationArtifact)
+	mux.HandleFunc("GET /api/conversations/{id}/workspace", s.listConversationWorkspace)
+	mux.HandleFunc("GET /api/conversations/{id}/workspace/download", s.downloadConversationWorkspaceFile)
+	mux.HandleFunc("GET /api/conversations/{id}/workspace/preview", s.previewConversationWorkspaceFile)
+	mux.HandleFunc("POST /api/conversations/{id}/workspace/clean", s.cleanConversationWorkspace)
 
 	mux.HandleFunc("GET /api/agents", s.pgListAgents)
 	mux.HandleFunc("POST /api/agents", s.pgCreateAgent)
