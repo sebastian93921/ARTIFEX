@@ -4,6 +4,14 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 ## Latest changes
 
+### Fixed
+- Sandbox egress proxy MTU: `ARTIFEX_SANDBOX_MTU` is honored again. When set, the egress proxy gets a per-sandbox upstream network created at that MTU (removed with the sandbox) instead of joining podman's shared 1500-byte bridge, so TLS handshakes no longer stall on hosts whose real egress path is smaller (for example a 1280-byte WireGuard/Tailscale tunnel). Unset keeps the shared network. Port of upstream `349d3289` onto the 2.3.x sandbox rewrite.
+
+### Changed
+- GitHub owner renamed from `sebastian93921` to `sebastianmkk`: Go module path (`github.com/sebastianmkk/artifex`), GHCR image repository (`ghcr.io/sebastianmkk/artifex`), selfupdate release source and all documentation, landing-page and workflow references. GitHub redirects the old repository URLs, but the GHCR namespace does not follow the rename; pulls from `ghcr.io/sebastian93921/artifex` now fail.
+
+## [2.3.1] - 2026-12-08
+
 ### Release automation and container images
 - Added tag-driven GitHub Releases with version-scoped notes, `VERSION`/package consistency checks, multi-arch GHCR publishing for `linux/amd64` and `linux/arm64`, verified image-index digests, publish gating and a non-publishing `dry_run` validation mode.
 - Centralized application and image versioning in `VERSION`; Docker, local installer and release-archive builds now use it.
