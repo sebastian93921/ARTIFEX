@@ -33,6 +33,12 @@ type Config struct {
 	CPUs         string
 	Pids         string
 	CapAdd       []string
+	// MTU caps the egress proxy's upstream interface. Containers on the sandbox
+	// bridge default to a 1500-byte MTU; when the host's real egress path is
+	// smaller (WireGuard/Tailscale tunnels are 1280), TCP advertises an MSS the
+	// path cannot carry and TLS handshakes stall after CONNECT. Empty keeps the
+	// container runtime's default.
+	MTU string
 }
 
 func ConfigFromEnv() Config {
@@ -55,6 +61,7 @@ func ConfigFromEnv() Config {
 		CPUs:         envOr("ARTIFEX_SANDBOX_CPUS", "1"),
 		Pids:         envOr("ARTIFEX_SANDBOX_PIDS", "256"),
 		CapAdd:       splitCSV(os.Getenv("ARTIFEX_SANDBOX_CAP_ADD")),
+		MTU:          strings.TrimSpace(os.Getenv("ARTIFEX_SANDBOX_MTU")),
 	}
 	if raw := os.Getenv("ARTIFEX_SANDBOX_ALLOW"); raw != "" {
 		for _, e := range strings.Split(raw, ",") {

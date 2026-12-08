@@ -72,6 +72,7 @@ type infra struct {
 	cfg       Config
 	slug      string
 	netName   string
+	upName    string
 	proxyName string
 	subnet    string
 	proxyIP   string
@@ -87,7 +88,7 @@ type infra struct {
 func newInfra(cfg Config, key string) *infra {
 	sum := sha256.Sum256([]byte(key))
 	slug := "artifex-sbx-" + hex.EncodeToString(sum[:6])
-	return &infra{cfg: cfg, slug: slug, netName: slug + "-net", proxyName: slug + "-egress"}
+	return &infra{cfg: cfg, slug: slug, netName: slug + "-net", upName: slug + "-up", proxyName: slug + "-egress"}
 }
 
 func (i *infra) createNetwork(ctx context.Context) error {
@@ -102,14 +103,41 @@ func (i *infra) createNetwork(ctx context.Context) error {
 		if out, err := cli(ctx, i.cfg, "network", "create", "--internal", "--subnet", subnet, i.netName); err != nil {
 			if strings.Contains(strings.ToLower(out), "exists") {
 				i.subnet, i.proxyIP = subnet, proxyIP
-				return nil
+				return i.createUpstreamNetwork(ctx)
 			}
 			continue
 		}
 		i.subnet, i.proxyIP = subnet, proxyIP
-		return nil
+		return i.createUpstreamNetwork(ctx)
 	}
 	return fmt.Errorf("%w: could not create the sandbox network", ErrSpawn)
+}
+
+// createUpstreamNetwork builds the proxy's internet-facing network. Without an
+// explicit MTU the proxy joins podman's shared "podman" network (the historical
+// behaviour); with ARTIFEX_SANDBOX_MTU set it gets a per-sandbox network capped
+// at that MTU so TCP never advertises an MSS the host path cannot carry.
+func (i *infra) createUpstreamNetwork(ctx context.Context) error {
+	if i.cfg.MTU == "" {
+		return nil
+	}
+	args := []string{"network", "create", "--opt", "mtu=" + i.cfg.MTU, i.upName}
+	if out, err := cli(ctx, i.cfg, args...); err != nil {
+		if strings.Contains(strings.ToLower(out), "exists") {
+			return nil
+		}
+		return fmt.Errorf("%w: upstream network: %v (%s)", ErrSpawn, err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// upstreamNetwork is the proxy's internet-facing network: a per-sandbox network
+// when an MTU cap is configured, podman's shared network otherwise.
+func (i *infra) upstreamNetwork() string {
+	if i.cfg.MTU != "" {
+		return i.upName
+	}
+	return "podman"
 }
 
 func (i *infra) ensureProxy(ctx context.Context) error {
@@ -169,10 +197,14 @@ func (i *infra) ensureProxy(ctx context.Context) error {
 	if out, err := cli(ctx, i.cfg, args...); err != nil {
 		return fmt.Errorf("%w: egress proxy: %v (%s)", ErrSpawn, err, strings.TrimSpace(out))
 	}
-	// The proxy's second network is the app container's own network, which gives
-	// it upstream access. Sandbox containers never join it.
-	_, _ = cli(ctx, i.cfg, "network", "create", "podman")
-	if out, err := cli(ctx, i.cfg, "network", "connect", "podman", i.proxyName); err != nil {
+	// The proxy's second network gives it upstream access. Sandbox containers
+	// never join it. A per-sandbox network is only created when an MTU cap is
+	// configured; otherwise the proxy uses podman's shared upstream network.
+	upNet := i.upstreamNetwork()
+	if i.cfg.MTU == "" {
+		_, _ = cli(ctx, i.cfg, "network", "create", "podman")
+	}
+	if out, err := cli(ctx, i.cfg, "network", "connect", upNet, i.proxyName); err != nil {
 		return fmt.Errorf("%w: egress proxy upstream network: %v (%s)", ErrSpawn, err, strings.TrimSpace(out))
 	}
 	if err := waitProxy(ctx, i.cfg, i.proxyName); err != nil {
@@ -191,6 +223,9 @@ func (i *infra) close(ctx context.Context) {
 	defer i.mu.Unlock()
 	_, _ = cli(ctx, i.cfg, "rm", "-f", i.proxyName)
 	_, _ = cli(ctx, i.cfg, "network", "rm", i.netName)
+	if i.cfg.MTU != "" {
+		_, _ = cli(ctx, i.cfg, "network", "rm", i.upName)
+	}
 	if i.tmp != "" {
 		_ = os.RemoveAll(i.tmp)
 	}

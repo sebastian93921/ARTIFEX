@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -358,5 +360,98 @@ func TestReleaseOwnerClosesOnlyUnownedSessions(t *testing.T) {
 	m.ReleaseOwner(ctx, second)
 	if !second.isClosed() {
 		t.Fatal("last owner's release did not close the sandbox")
+	}
+}
+
+// TestMTUUpstreamNetwork pins the MTU escape hatch: with ARTIFEX_SANDBOX_MTU set
+// the egress proxy joins a per-sandbox network created at that MTU instead of the
+// shared "podman" network, and the network is removed with the sandbox.
+func TestMTUUpstreamNetwork(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "cli.log")
+	cliPath := filepath.Join(dir, "fake-cli.sh")
+	script := `#!/bin/sh
+echo "$*" >> "` + logPath + `"
+case "$1" in
+  info) echo arm64 ;;
+  inspect) echo true ;;
+  logs) echo "egress proxy listening" ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s := &Session{key: "mtu-upstream", cfg: Config{
+		Mode:      ModeDocker,
+		CLI:       cliPath,
+		Image:     "test-image",
+		EgressBin: "/bin/sh",
+		MTU:       "1280",
+	}}
+	if _, err := s.Run(ctx, Spec{Command: "echo hi", Workdir: t.TempDir(), Timeout: 10 * time.Second}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	s.Close(ctx)
+
+	sum := sha256.Sum256([]byte("mtu-upstream"))
+	slug := "artifex-sbx-" + hex.EncodeToString(sum[:6])
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := string(raw)
+	for _, want := range []string{
+		"network create --opt mtu=1280 " + slug + "-up",
+		"network connect " + slug + "-up " + slug + "-egress",
+		"network rm " + slug + "-up",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("missing %q in cli log:\n%s", want, logs)
+		}
+	}
+	if strings.Contains(logs, "network connect podman ") {
+		t.Fatalf("MTU sandbox joined the shared podman network:\n%s", logs)
+	}
+}
+
+// Without an MTU cap the proxy keeps the historical shared upstream network.
+func TestDefaultUpstreamNetwork(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "cli.log")
+	cliPath := filepath.Join(dir, "fake-cli.sh")
+	script := `#!/bin/sh
+echo "$*" >> "` + logPath + `"
+case "$1" in
+  info) echo arm64 ;;
+  inspect) echo true ;;
+  logs) echo "egress proxy listening" ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(cliPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s := &Session{key: "default-upstream", cfg: Config{
+		Mode:      ModeDocker,
+		CLI:       cliPath,
+		Image:     "test-image",
+		EgressBin: "/bin/sh",
+	}}
+	if _, err := s.Run(ctx, Spec{Command: "echo hi", Workdir: t.TempDir(), Timeout: 10 * time.Second}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	s.Close(ctx)
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "network connect podman artifex-sbx-") {
+		t.Fatalf("default sandbox did not join the shared podman network:\n%s", raw)
+	}
+	if strings.Contains(string(raw), "--opt mtu=") {
+		t.Fatalf("default sandbox created an MTU-capped network:\n%s", raw)
 	}
 }

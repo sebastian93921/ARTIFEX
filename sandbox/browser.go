@@ -174,7 +174,7 @@ func StartBrowser(ctx context.Context, cfg Config, opts BrowserOptions) (b *Brow
 // startCDPRelay listens directly on host loopback, so CDP needs no published
 // container port or NAT rules. The browser remains on the internal network.
 func (b *Browser) startCDPRelay(ctx context.Context, bin string, inner int, logs *bytes.Buffer) error {
-	upstreamIP, err := proxyUpstreamIP(ctx, b.infra.cfg, b.infra.proxyName)
+	upstreamIP, err := proxyUpstreamIP(ctx, b.infra.cfg, b.infra.proxyName, b.infra.upstreamNetwork())
 	if err != nil {
 		return err
 	}
@@ -197,14 +197,14 @@ func (b *Browser) startCDPRelay(ctx context.Context, bin string, inner int, logs
 	return nil
 }
 
-func proxyUpstreamIP(ctx context.Context, cfg Config, name string) (string, error) {
-	out, err := cli(ctx, cfg, "inspect", "-f", `{{with index .NetworkSettings.Networks "podman"}}{{.IPAddress}}{{end}}`, name)
+func proxyUpstreamIP(ctx context.Context, cfg Config, name, network string) (string, error) {
+	out, err := cli(ctx, cfg, "inspect", "-f", fmt.Sprintf(`{{with index .NetworkSettings.Networks %q}}{{.IPAddress}}{{end}}`, network), name)
 	if err != nil {
 		return "", fmt.Errorf("%w: proxy upstream address: %v", ErrSpawn, err)
 	}
 	ip := strings.TrimSpace(out)
 	if ip == "" {
-		return "", fmt.Errorf("%w: proxy has no podman network address", ErrSpawn)
+		return "", fmt.Errorf("%w: proxy has no %s network address", ErrSpawn, network)
 	}
 	return ip, nil
 }
