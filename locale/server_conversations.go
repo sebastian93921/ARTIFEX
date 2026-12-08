@@ -56,6 +56,32 @@ func init() {
 	Register("Answer stopped", "Answer stopped")
 	Register("Side-question answer exceeded 120 seconds and was stopped", "Side-question answer exceeded 120 seconds and was stopped")
 	Register("(Error: %s)", "(Error: %s)")
+	// Joint (multi-agent) conversations: participant validation and coordination.
+	Register("Invalid agent key: %s", "Invalid agent key: %s")
+	Register("A joint conversation needs at least %d agents", "A joint conversation needs at least %d agents")
+	Register("A joint conversation supports at most %d agents", "A joint conversation supports at most %d agents")
+	Register("Agent %s does not exist", "Agent %s does not exist")
+	Register("Agent %s is disabled", "Agent %s is disabled")
+	Register("Agent %s is unavailable", "Agent %s is unavailable")
+	Register("Agent %s cannot take part in a conversation", "Agent %s cannot take part in a conversation")
+	Register("Participants are fixed when a conversation starts; start a new conversation to include %s", "Participants are fixed when a conversation starts; start a new conversation to include %s")
+	Register("A joint retest must include the retest agent", "A joint retest must include the retest agent")
+	Register("%s has no usable LLM configuration", "%s has no usable LLM configuration")
+	Register("The joint conversation reached its time limit", "The joint conversation reached its time limit")
+	Register("No participant completed the evidence pass", "No participant completed the evidence pass")
+	Register("evidence pass", "evidence pass")
+	Register("review pass", "review pass")
+	Register("adjudication", "adjudication")
+	Register("(%s · %s failed: %s)", "(%s · %s failed: %s)")
+	Register("…(truncated for forwarding; %d characters total)", "…(truncated for forwarding; %d characters total)")
+	Register("[Joint conversation · evidence pass]\nParticipants: %s. You are %s (%s).\nGive your own evidence-based assessment of the request below: what you verified from the available evidence, what you cannot confirm, and your severity or retest view with the reasoning behind it. Do not speculate beyond evidence; name what is missing. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s",
+		"[Joint conversation · evidence pass]\nParticipants: %s. You are %s (%s).\nGive your own evidence-based assessment of the request below: what you verified from the available evidence, what you cannot confirm, and your severity or retest view with the reasoning behind it. Do not speculate beyond evidence; name what is missing. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s")
+	Register("[Joint conversation · review pass]\nParticipants: %s. You are %s (%s).\nBelow is the evidence pass from the other participants. Confirm what holds, contest what does not, and state which evidence would settle each disagreement. Do not repeat your whole report. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s\n\n── Other participants' evidence ──\n%s",
+		"[Joint conversation · review pass]\nParticipants: %s. You are %s (%s).\nBelow is the evidence pass from the other participants. Confirm what holds, contest what does not, and state which evidence would settle each disagreement. Do not repeat your whole report. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s\n\n── Other participants' evidence ──\n%s")
+	Register("[Joint conversation · adjudication]\nParticipants: %s. You are %s (%s) and write the joint assessment.\nWeigh the evidence and reviews below and produce: 1) the agreed conclusions, 2) the points still unverified, 3) the final severity with its evidence-based rationale. Do not raise or lower severity on discussion alone — every change needs cited evidence. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s\n\n── Evidence and reviews ──\n%s",
+		"[Joint conversation · adjudication]\nParticipants: %s. You are %s (%s) and write the joint assessment.\nWeigh the evidence and reviews below and produce: 1) the agreed conclusions, 2) the points still unverified, 3) the final severity with its evidence-based rationale. Do not raise or lower severity on discussion alone — every change needs cited evidence. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s\n\n── Evidence and reviews ──\n%s")
+	Register("\n\nSave the joint conclusion with record_finding_retest_result: the verdict must follow the evidence, and the evidence field must cover the checks performed by every participant.",
+		"\n\nSave the joint conclusion with record_finding_retest_result: the verdict must follow the evidence, and the evidence field must cover the checks performed by every participant.")
 	Register("bad conversation id", "bad conversation id")
 	Register("conversation not found", "conversation not found")
 	Register("bad seq", "bad seq")

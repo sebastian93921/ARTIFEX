@@ -682,9 +682,10 @@ export const api = {
     ),
   activeFindingRetests: () =>
     get<{ retests: ActiveFindingRetest[] }>("/exploration/findings/retests/active").then((r) => arr(r.retests)),
-  startFindingRetest: (id: string, notes: string) =>
+  startFindingRetest: (id: string, notes: string, participants?: string[]) =>
     post<{ retest: FindingRetest; created: boolean }>(`/exploration/findings/${encodeURIComponent(id)}/retests`, {
       notes,
+      participants: participants?.length ? participants : undefined,
     }),
   deepenFinding: (id: string, description: string) =>
     post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
@@ -1014,8 +1015,13 @@ export const api = {
 
   // ---- conversations (chat page) ----
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
-  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
-    post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
+  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null, participants?: string[]) =>
+    post<Conversation>("/conversations", {
+      agent_key,
+      title,
+      llm_profile_id: llm_profile_id ?? null,
+      participants: participants?.length ? participants : undefined,
+    }),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
     patch<Conversation>(`/conversations/${id}`, input),
   renameConversation: (id: number, title: string) => patch<Conversation>(`/conversations/${id}`, { title }),

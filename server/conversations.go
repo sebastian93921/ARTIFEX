@@ -78,12 +78,23 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		AgentKey     string `json:"agent_key"`
-		Title        string `json:"title"`
-		LLMProfileID *int64 `json:"llm_profile_id"`
+		AgentKey     string   `json:"agent_key"`
+		Title        string   `json:"title"`
+		LLMProfileID *int64   `json:"llm_profile_id"`
+		Participants []string `json:"participants"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
+	}
+	participants, err := s.chatParticipants(pg, req.Participants, responseLanguage(w))
+	if err != nil {
+		writeChatParticipantsError(w, err)
+		return
+	}
+	// A joint thread's first participant is its primary agent; the single-agent
+	// picker is ignored rather than allowed to contradict the selection.
+	if len(participants) > 0 {
+		req.AgentKey = participants[0]
 	}
 	req.AgentKey = strings.TrimSpace(req.AgentKey)
 	if req.AgentKey == "" {
@@ -117,7 +128,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf(locale.Text(responseLanguage(w), "Title must not exceed %d characters"), maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversation(req.AgentKey, title, req.LLMProfileID)
+	c, err := pg.CreateConversationWithParticipants(req.AgentKey, title, req.LLMProfileID, participants)
 	if err != nil {
 		writeError(w, 500, err)
 		return
@@ -258,6 +269,11 @@ func (s *Server) removeConversationShots(id int64) {
 	legacy, _ := filepath.Glob(filepath.Join(sessionDir, "browser-*.png"))
 	for _, path := range legacy {
 		_ = os.Remove(path)
+	}
+	// Joint threads keep one session directory per participant.
+	participantDirs, _ := filepath.Glob(filepath.Join(s.m.dir, "sessions", s.convBusyKey(id)+"-p-*"))
+	for _, dir := range participantDirs {
+		_ = os.RemoveAll(dir)
 	}
 }
 
@@ -419,6 +435,15 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	msg := strings.TrimSpace(req.Message)
+	// Agent tokens are thread metadata, not request text: strip a joint thread's
+	// participants and refuse naming an agent outside it. Single-agent threads
+	// keep their previous behaviour for every other token.
+	stripped, err := s.stripAgentMentions(pg, msg, c.AgentKey, c.Participants, locale.FromContext(r.Context()))
+	if err != nil {
+		writeChatParticipantsError(w, err)
+		return
+	}
+	msg = stripped
 	if msg == "" && len(req.Attachments) == 0 {
 		writeErr(w, 400, locale.Text(responseLanguage(w), "Message is required"))
 		return
@@ -584,13 +609,21 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] append activity failed: %v"), c.ID, err)
 		}
 	}
-	// On a manual stop ctx is cancelled; Chat already emits a clean "Stopped manually"
-	// step, so skip the raw-error entry — only surface genuine failures.
-	if _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
-		finishReason = locale.ErrorMessage(locale.FromContext(ctx), err)
+	var chatErr error
+	if len(c.Participants) >= minChatParticipants {
+		// Joint thread: the bounded coordinator runs every participant on its own
+		// session and forwards evidence between them (see conversation_multiagent.go).
+		chatErr = s.runMultiAgentTurn(ctx, c, msg, emit)
+	} else {
+		// On a manual stop ctx is cancelled; Chat already emits a clean "Stopped manually"
+		// step, so skip the raw-error entry — only surface genuine failures.
+		_, chatErr = ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+	}
+	if chatErr != nil {
+		finishReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
-				Summary: locale.Text(locale.FromContext(ctx), "(Error: %s)", locale.ErrorMessage(locale.FromContext(ctx), err)), Detail: locale.ErrorMessage(locale.FromContext(ctx), err)})
+				Summary: locale.Text(locale.FromContext(ctx), "(Error: %s)", locale.ErrorMessage(locale.FromContext(ctx), chatErr)), Detail: locale.ErrorMessage(locale.FromContext(ctx), chatErr)})
 		}
 	} else {
 		finishStatus, finishReason = "completed", ""

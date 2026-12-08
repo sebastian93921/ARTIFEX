@@ -395,6 +395,26 @@ evidence and report are always kept. You can also set "Fixed" by hand from the s
 This version's history is viewed through the vulnerability detail and the session; it is not yet in
 the vulnerability report export or the task archive, and it is not auto-linked to a traffic capture.
 
+### Joint conversations (two or three agents)
+
+A new chat can hold a bounded discussion between two or three registered agents instead of a single
+one. In the new-chat composer, type `@` and pick agents from the registry, or type an exact token
+such as `@[Penetration Tester]`, `@[agent#pentester]` or `@[pentester]`; each selected agent appears as
+a removable chip and the first one is the conversation's primary agent. Unknown tokens and record
+references keep their previous behaviour, and a normal single-agent chat is unchanged.
+
+For each user turn the coordinator runs one evidence pass per participant, one review/rebuttal pass
+where each agent sees the others' evidence, and a single adjudication by the primary agent. Each
+participant keeps its own session, prompt, tools and LLM binding, so its history stays isolated; the
+forwarded text is truncated and the discussion never loops. Stopping the run cancels the current
+participant, and a participant that fails is reported in its own transcript lane while the others
+continue. The adjudication states the final severity together with the evidence behind it — a
+discussion alone never changes a finding's severity.
+
+A vulnerability retest can start as a joint retest: pick up to two extra agents in the retest dialog
+and the retest agent still leads, records the reproduced/fixed/inconclusive conclusion and its
+evidence through the existing retest lifecycle, and keeps the single-agent retest behaviour intact.
+
 ---
 
 ## Architecture

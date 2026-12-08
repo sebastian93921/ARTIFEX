@@ -60,6 +60,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
+import { type AgentMentionOption, parseAgentMentions } from "@/lib/chat-mentions";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
@@ -94,6 +95,8 @@ function fmtDuration(ms: number): string {
 // then one more page each time the user scrolls to the top. Kept modest so a long
 // thread stays snappy (only ~a page of rows is in the DOM until you scroll up).
 const HISTORY_PAGE = 200;
+// MAX_CONVERSATION_PARTICIPANTS mirrors the server's joint-conversation bound.
+const MAX_CONVERSATION_PARTICIPANTS = 3;
 const CONVERSATION_LIST_PAGE = 100;
 
 // Which agent groups the user has collapsed in the left rail. Persisted so the
@@ -166,6 +169,7 @@ function Composer({
   onRemoveAttachment,
   uploading,
   allowBtw,
+  agents,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -182,6 +186,7 @@ function Composer({
   onRemoveAttachment?: (path: string) => void;
   uploading?: boolean;
   allowBtw?: boolean;
+  agents?: AgentMentionOption[];
 }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
@@ -258,6 +263,7 @@ function Composer({
           disabled={disabled && !(running && allowBtw)}
           onValueChange={onChange}
           onKeyDown={onKeyDown}
+          agents={agents}
         />
         {running && allowBtw && isBtwCommand(value) && (
           <Button size="icon" onClick={onSend} aria-label={swt("interface.m0071")} title={swt("interface.m0071")}>
@@ -400,13 +406,21 @@ function DraftChat({
   }, [agentKey, agents]);
 
   const agent = agents.find((a) => a.key === agentKey);
+  // Mentioned agents turn the draft into a joint conversation; the first mention
+  // is the primary agent and the server caps the list at three participants.
+  const mentioned = React.useMemo(() => parseAgentMentions(input, agents).slice(0, MAX_CONVERSATION_PARTICIPANTS), [input, agents]);
+  const joint = mentioned.length >= 2;
+  const primaryKey = mentioned[0] ?? agentKey;
+  const participantNames = mentioned
+    .map((key) => agents.find((a) => a.key === key)?.name ?? key)
+    .join(" · ");
 
   async function send() {
     const msg = input.trim();
-    if (!msg || !agentKey || sending) return;
+    if (!msg || !primaryKey || sending) return;
     setSending(true);
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
+      const c = await api.createConversation(primaryKey, "", llmProfileId, joint ? mentioned : undefined);
       await api.sendConversationMessage(c.id, msg);
       onStarted(c);
     } catch (e) {
@@ -421,10 +435,10 @@ function DraftChat({
   // user sends from there). Mirrors the task main-agent console's upload, adapted to
   // the ChatGPT-style lazy-create flow.
   async function pickFiles(files: File[]) {
-    if (files.length === 0 || !agentKey || uploading || sending) return;
+    if (files.length === 0 || !primaryKey || uploading || sending) return;
     setUploading(true);
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
+      const c = await api.createConversation(primaryKey, "", llmProfileId, joint ? mentioned : undefined);
       const r = await api.chatUpload("session", `conv-${c.id}`, files);
       onStarted(c, { input, attachments: r.attachments });
     } catch (e) {
@@ -434,7 +448,7 @@ function DraftChat({
   }
 
   const agentPicker = (
-    <Select value={agentKey} onValueChange={setAgentKey}>
+    <Select value={primaryKey} onValueChange={setAgentKey} disabled={joint}>
       <SelectTrigger className="w-full sm:w-40">
         <SelectValue placeholder={swt("interface.m0080")} />
       </SelectTrigger>
@@ -472,12 +486,19 @@ function DraftChat({
         value={input}
         onChange={setInput}
         onSend={send}
-        disabled={sending || uploading || !agentKey}
+        disabled={sending || uploading || !primaryKey}
         placeholder={swt("interface.m0084")}
         leftSlot={agentPicker}
+        agents={agents}
         onPickFiles={pickFiles}
         uploading={uploading}
       />
+      {joint && (
+        <p className="text-muted-foreground px-4 pb-1 text-xs" title={swt("interface.m2898")}>
+          {swt("interface.m2897", { p0: participantNames })}
+          {mentioned.length >= MAX_CONVERSATION_PARTICIPANTS && ` · ${swt("interface.m2902", { p0: MAX_CONVERSATION_PARTICIPANTS })}`}
+        </p>
+      )}
       <LLMProfileRow
         profiles={profiles}
         selected={llmProfileId}
@@ -527,6 +548,7 @@ function ChatView({
   const [historyLoaded, setHistoryLoaded] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(false); // drives the "load earlier" hint
   const agent = agents.find((a) => a.key === conv.agent_key);
+  const participants = conv.participants ?? [];
   const currentProfileId = conv.llm_profile_id ?? null;
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
 
@@ -783,6 +805,20 @@ function ChatView({
         <Bot className="text-muted-foreground size-4 shrink-0" />
         <span className="min-w-0 max-w-48 truncate text-sm font-medium">{agent?.name ?? conv.agent_key}</span>
         <span className="text-muted-foreground hidden shrink-0 font-mono text-xs sm:inline">{conv.agent_key}</span>
+        {participants.length > 1 && (
+          <div className="flex min-w-0 flex-wrap items-center gap-1" title={swt("interface.m2901")}>
+            {participants.map((key, index) => (
+              <Badge
+                key={key}
+                variant={index === 0 ? "secondary" : "outline"}
+                className="max-w-40 shrink-0 gap-1 px-1.5 py-0 text-[10px]"
+              >
+                <span className="truncate">{agents.find((a) => a.key === key)?.name ?? key}</span>
+                {index === 0 && <span className="opacity-60">{swt("interface.m2900")}</span>}
+              </Badge>
+            ))}
+          </div>
+        )}
         {agent && !agent.builtin && (
           <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
             {swt("interface.m0081")}</Badge>

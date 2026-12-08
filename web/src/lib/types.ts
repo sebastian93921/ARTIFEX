@@ -775,6 +775,8 @@ export interface Conversation {
   llm_profile_id?: number;
   pinned?: boolean;
   pinned_at?: string | null;
+  // Joint threads only: participant agent keys in discussion order, primary first.
+  participants?: string[];
   created_at: string;
   updated_at: string;
 }

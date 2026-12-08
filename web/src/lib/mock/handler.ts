@@ -174,6 +174,13 @@ function mockEvidencePreview(text: string): EvidenceBodyPreview {
   return { content: text, offset: 0, total: text.length, next_offset: text.length, truncated: false, binary: false };
 }
 
+// mockParticipants echoes a joint selection so demo mode keeps the thread shape.
+function mockParticipants(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const keys = value.filter((key): key is string => typeof key === "string" && key.length > 0);
+  return keys.length > 1 ? keys.slice(0, 3) : undefined;
+}
+
 function advanceMockRetests() {
   for (const retest of mockRetests) {
     if (retest.status !== "running" || retest.conversation_id == null) continue;
@@ -1948,6 +1955,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         id: conversationID,
         agent_key: "retester",
         title: swt("interface.m2826", { p0: finding.id, p1: finding.name || finding.vulnclass }),
+        participants: mockParticipants(b.participants),
         pinned: false,
         created_at: now,
         updated_at: now,
@@ -2308,6 +2316,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       id: mockConversations.reduce((max, item) => Math.max(max, item.id), 0) + 1,
       agent_key: String(b.agent_key ?? "mainagent"),
       title,
+      participants: mockParticipants(b.participants),
       llm_profile_id: typeof b.llm_profile_id === "number" ? b.llm_profile_id : undefined,
       pinned: false,
       created_at: now,

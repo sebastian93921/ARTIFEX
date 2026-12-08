@@ -2893,7 +2893,18 @@ export const en = {
   "m2891": "Enabled",
   "m2892": "Disabled",
   "m2893": "Podman containment enabled",
-  "m2894": "Podman containment disabled"
+  "m2894": "Podman containment disabled",
+  "m2895": "Agents",
+  "m2896": "Agent",
+  "m2897": "Joint conversation: {p0}",
+  "m2898": "Mention at least two agents to start a joint conversation",
+  "m2899": "Joint conversation",
+  "m2900": "Primary",
+  "m2901": "Participants",
+  "m2902": "At most {p0} participants per conversation",
+  "m2903": "Also include agents (optional, up to {p0})",
+  "m2904": "The retest agent always leads a joint retest",
+  "m2905": "Search agents"
 };
 
 // Traditional Chinese catalog. Same keys as en; missing keys fall back to en at flatten time.
@@ -5791,5 +5802,16 @@ export const zh: Record<keyof typeof en, string> = {
   "m2891": "已啟用",
   "m2892": "已停用",
   "m2893": "已啟用 Podman 容器隔離",
-  "m2894": "已停用 Podman 容器隔離"
+  "m2894": "已停用 Podman 容器隔離",
+  "m2895": "Agent",
+  "m2896": "Agent",
+  "m2897": "聯合對話：{p0}",
+  "m2898": "提及至少兩個 Agent 即可開始聯合對話",
+  "m2899": "聯合對話",
+  "m2900": "主 Agent",
+  "m2901": "參與者",
+  "m2902": "每個對話最多 {p0} 位參與者",
+  "m2903": "同時納入 Agent（選填，最多 {p0} 位）",
+  "m2904": "複測 Agent 永遠主持聯合複測",
+  "m2905": "搜尋 Agent"
 };
