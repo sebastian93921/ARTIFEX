@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastianmkk/artifex/agent"
-	"github.com/sebastianmkk/artifex/db"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // jsonResult marshals v to a JSON tool result.
@@ -44,6 +44,7 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	tools := append(s.m.HostTools(locale.FromContext(ctx)), s.orchestrationTools(locale.FromContext(ctx))...)
 	tools = append(tools, s.findingRetestTools(locale.FromContext(ctx))...)
 	tools = append(tools, s.findingRetestQueueTools(locale.FromContext(ctx))...)
+	tools = append(tools, s.conversationFindingTools(locale.FromContext(ctx))...)
 	tools = append(tools, s.platformTools(locale.FromContext(ctx))...) // Platform tools for Auto to create/edit skills, tools, and MCP servers.
 	custom, err := s.customToolsForLanguage(locale.FromContext(ctx))
 	if err != nil {
