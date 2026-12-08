@@ -39,11 +39,13 @@ export function FindingRetestPanel({
   findingName,
   readOnly = false,
   onCompleted,
+  extraActions,
 }: {
   findingId: string;
   findingName?: string;
   readOnly?: boolean;
   onCompleted?: () => void;
+  extraActions?: React.ReactNode;
 }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
@@ -93,18 +95,21 @@ export function FindingRetestPanel({
           <CardTitle>{swt("interface.m2222")}</CardTitle>
           <CardDescription>{swt("interface.m2223")}</CardDescription>
         </div>
-        {running?.conversation_id != null ? (
-          <Button asChild variant="outline" size="sm">
-            <Link href={`/chat?c=${running.conversation_id}`} title={swt("interface.m0329")}>
-              <Spinner data-icon="inline-start" aria-hidden="true" />
-              {swt("interface.m0330")}</Link>
-          </Button>
-        ) : null}
-        {!running && !readOnly ? (
-          <Button size="sm" onClick={() => setOpen(true)} disabled={items === null || !!error}>
-            <RotateCcwIcon data-icon="inline-start" />
-            {swt("interface.m2224")}</Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {extraActions}
+          {running?.conversation_id != null ? (
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/chat?c=${running.conversation_id}`} title={swt("interface.m0329")}>
+                <Spinner data-icon="inline-start" aria-hidden="true" />
+                {swt("interface.m0330")}</Link>
+            </Button>
+          ) : null}
+          {!running && !readOnly ? (
+            <Button size="sm" onClick={() => setOpen(true)} disabled={items === null || !!error}>
+              <RotateCcwIcon data-icon="inline-start" />
+              {swt("interface.m2224")}</Button>
+          ) : null}
+        </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {error ? (

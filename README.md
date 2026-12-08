@@ -438,6 +438,25 @@ Nothing changes a finding's severity automatically — every severity conclusion
 evidence. Queued work is process-local: a restart stops unfinished queue items (they can be queued
 again), and deleting the parent conversation removes its children.
 
+### Chain vulnerability analysis
+
+Every finding row and the finding detail's retest area offer a **Chain analysis** action beside
+Retest. The dialog shows the source finding and lets you add up to nine other existing findings; the
+Chain Vulnerability Analyst (`chain_analyst`) always leads with a specialist (the penetration-testing
+agent, or the retest agent) inside the same three-participant A2A limit. Confirming creates a linked
+conversation whose first message contains the stored snapshots — each finding's evidence, assets and
+task constraints — so the analyst works from evidence you already have.
+
+The analyst maps ordered link preconditions and classifies each link as **verified** (stored evidence
+shows the precondition met), **potential** (plausible but unconfirmed) or **blocked** (precondition
+unmet). When a link needs live confirmation it can queue a retest of a selected finding through the
+sequential child-retest mechanism; it cannot probe new targets, start tasks, or change a finding.
+The conclusion is advisory: it records the links with their evidence, the unresolved preconditions,
+and a severity based on the attack path's demonstrated end impact rather than automatically taking
+the highest individual severity. The finding severity, status and report are never changed by the
+analysis. The conversation panel renders the link statuses and the recommended severity, and opens
+the published chain report in the workspace preview; the finding detail lists past analyses.
+
 ### Conversation workspaces and downloadable artifacts
 
 Every chat conversation has its own workspace, `<data>/sessions/conv-<id>/`, which is the agent's working

@@ -257,6 +257,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		s.seedFindingRetestQueueTools()  // Sequential child retests queued from a chat (opt-in per agent binding).
 		s.seedConversationFindingTools() // Cross-task finding search for chats without task context.
+		s.seedChainAnalyst()             // Chain analysis tools bound to the built-in chain analyst.
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()     // Detect and store the Python interpreter for custom scripts at startup, only when empty.
 		go newScheduler(s).Run(s.ctx) // P3 timer/finding/goal-event trigger scheduling for custom agents only.
@@ -858,6 +859,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/{id}/retests", s.listFindingRetests)
 	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
+	// Chain analysis: correlate existing findings into one advisory attack chain.
+	mux.HandleFunc("GET /api/exploration/findings/{id}/chain-analyses", s.listFindingChainAnalyses)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/chain-analyses", s.startFindingChainAnalysis)
 	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
 	mux.HandleFunc("GET /api/exploration/intents", s.intents)
@@ -927,6 +931,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/retests", s.listConversationRetests)
 	mux.HandleFunc("POST /api/conversations/{id}/retests/stop", s.stopConversationRetests)
+	mux.HandleFunc("GET /api/conversations/{id}/chain-analysis", s.getConversationChainAnalysis)
 	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
 	// Conversation workspace: agents write files there; publish_artifact registers
 	// them. Every route is confined to the owning conversation's directory.

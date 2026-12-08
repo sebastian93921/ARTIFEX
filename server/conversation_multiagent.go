@@ -208,6 +208,9 @@ func adjudicationPrompt(lang locale.Lang, self *db.Agent, participants []*db.Age
 	if self.Key == db.FindingRetestAgentKey {
 		prompt += locale.Text(lang, "\n\nSave the joint conclusion with record_finding_retest_result: the verdict must follow the evidence, and the evidence field must cover the checks performed by every participant.")
 	}
+	if self.Key == db.ChainAnalystAgentKey {
+		prompt += locale.Text(lang, "\n\nSave the joint conclusion with save_chain_analysis_result: every link must match the evidence and reviews above, unresolved preconditions stay listed, and the advisory severity must follow the demonstrated end impact. Do not change any finding.")
+	}
 	return prompt
 }
 

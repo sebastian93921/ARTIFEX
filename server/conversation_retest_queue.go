@@ -73,6 +73,21 @@ func (s *Server) findingRetestQueueTools(langs ...locale.Lang) []actool.CoreTool
 				if err := s.validateRetestQueueParent(ctx, convID); err != nil {
 					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
 				}
+				// A chain analysis may only confirm links inside its selected
+				// findings; it must never widen the target set.
+				if analysis, err := s.m.pg.ChainAnalysisForConversation(ctx, convID); err != nil {
+					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
+				} else if analysis != nil {
+					allowed := make(map[int64]bool, len(analysis.FindingIDs))
+					for _, findingID := range analysis.FindingIDs {
+						allowed[findingID] = true
+					}
+					for _, findingID := range ids {
+						if !allowed[findingID] {
+							return actool.Errorf(locale.Text(locale.FromContext(ctx), "This chain analysis can only retest findings selected for it: %s", missingText(analysis.FindingIDs))), nil
+						}
+					}
+				}
 				queued, duplicates, missing, err := s.m.pg.EnqueueConversationRetests(ctx, convID, ids, notes, db.MaxQueuedFindingRetests)
 				if err != nil {
 					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
