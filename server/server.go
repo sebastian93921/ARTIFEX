@@ -253,7 +253,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
-		s.seedFindingRetestQueueTools() // Sequential child retests queued from a chat (opt-in per agent binding).
+		s.seedFindingRetestQueueTools()  // Sequential child retests queued from a chat (opt-in per agent binding).
+		s.seedConversationFindingTools() // Cross-task finding search for chats without task context.
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()     // Detect and store the Python interpreter for custom scripts at startup, only when empty.
 		go newScheduler(s).Run(s.ctx) // P3 timer/finding/goal-event trigger scheduling for custom agents only.

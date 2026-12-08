@@ -151,12 +151,13 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 // filter on that column". Sort is "severity" (severity desc, then newest) or
 // anything else (newest first).
 type FindingFilter struct {
-	Severity  string // high | medium | low
-	Status    string // pending | false_positive | ignored | resolved
-	VulnClass string
-	TaskID    string // Task ID as a string; empty/invalid disables task filtering.
-	Query     string // Partial-match keyword across name, class, summary, evidence, and report body.
-	Sort      string // "severity" | "time"
+	Severity   string   // high | medium | low
+	Severities []string // Optional severity set; takes precedence over Severity.
+	Status     string   // pending | false_positive | ignored | resolved
+	VulnClass  string
+	TaskID     string // Task ID as a string; empty/invalid disables task filtering.
+	Query      string // Partial-match keyword across name, class, summary, evidence, and report body.
+	Sort       string // "severity" | "time"
 	// AssetScope is an asset-tree key (a:<id> / c:<id> / r:<domain> / __none__);
 	// selecting a node selects its whole subtree. Empty disables asset filtering.
 	AssetScope string
@@ -185,7 +186,12 @@ func (f FindingFilter) where() (string, []any) {
 		args = append(args, val)
 		conds = append(conds, fmt.Sprintf("f.%s = $%d", col, len(args)))
 	}
-	add("severity", f.Severity)
+	if len(f.Severities) > 0 {
+		args = append(args, f.Severities)
+		conds = append(conds, fmt.Sprintf("f.severity = ANY($%d)", len(args)))
+	} else {
+		add("severity", f.Severity)
+	}
 	add("status", f.Status)
 	add("vulnclass", f.VulnClass)
 	// task_id is bigint; compare integers, not the text helper above. Ignore empty/invalid values.
