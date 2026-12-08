@@ -4,6 +4,19 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 ## Latest changes
 
+### Release automation and container images
+- Added tag-driven GitHub Releases with version-scoped notes, `VERSION`/package consistency checks, multi-arch GHCR publishing for `linux/amd64` and `linux/arm64`, verified image-index digests, publish gating and a non-publishing `dry_run` validation mode.
+- Centralized application and image versioning in `VERSION`; Docker, local installer and release-archive builds now use it.
+
+### Documentation and examples
+- Added `INSTALL.md` and AI-agent operational guidance for GHCR/source installation, exact-version deployment, upgrades, rollback, secrets and nested-Podman requirements.
+- Updated the local tensorfold endpoint example to `http://127.0.0.1:8888/v1`.
+
+### Cleanup
+- Removed obsolete `.impeccable` development metadata and `docker-compose.bench.yml`.
+
+## [2.3.0] - 2026-12-08
+
 ### Podman containment and sandboxed execution
 #### Added
 - Added per-intent nested Podman sandboxes inside the ARTIFEX app container for Bash, interactive shells, custom command/script tools, finding retests and the browser sidecar. Sandboxes use scoped egress and DNS, no host secrets, a read-only root filesystem, run-directory-only writable mounts and resource caps.
