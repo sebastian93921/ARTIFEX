@@ -201,6 +201,14 @@ func (d *DB) PendingConversationRetest(parentID int64) (bool, error) {
 	return pending, err
 }
 
+// ActiveConversationRetest reports whether a parent's queue still has pending or
+// running work (guards workspace cleanup against a retest writing files).
+func (d *DB) ActiveConversationRetest(parentID int64) (bool, error) {
+	var active bool
+	err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversation_retest_queue WHERE parent_conversation_id=$1 AND status IN ('pending','running'))`, parentID).Scan(&active)
+	return active, err
+}
+
 // ConversationRetestStatus reads one queue item's scheduling status; a missing
 // row returns "" so a runner can tell a deleted queue from a stopped one.
 func (d *DB) ConversationRetestStatus(id int64) (string, error) {

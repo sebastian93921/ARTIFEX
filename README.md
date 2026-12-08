@@ -438,6 +438,27 @@ Nothing changes a finding's severity automatically — every severity conclusion
 evidence. Queued work is process-local: a restart stops unfinished queue items (they can be queued
 again), and deleting the parent conversation removes its children.
 
+### Conversation workspaces and downloadable artifacts
+
+Every chat conversation has its own workspace, `<data>/sessions/conv-<id>/`, which is the agent's working
+directory for that thread; a child retest conversation gets its own. The right-hand **Workspace** panel
+shows that directory as a folder tree with file sizes and modification times, lists the published
+artifacts, refreshes on demand and when a run finishes, and offers **Clean workspace**. Cleaning removes
+every file, subfolder and artifact of the current conversation but keeps the workspace folder, refuses to
+run while the conversation or its retest queue is active, and records an audit line in the transcript.
+
+After writing a deliverable the agent calls `publish_artifact` with its relative path (for example
+`report.html`). The transcript then shows a card with the file name, size and type plus **Download** and
+**Preview**. HTML reports render in a sandboxed iframe, or in a new page, under a restrictive CSP: the
+document gets an opaque origin, scripts and external resources are blocked, and it cannot reach the app,
+its cookies or authenticated APIs. Text and images preview safely; every other type downloads as an
+opaque attachment. Agent HTML is never injected into the app's DOM.
+
+Preview and download routes are JWT-authenticated and confined to the owning conversation: absolute
+paths, `..`, symlink escapes and another thread's artifact IDs are rejected and symlinks are never listed.
+Published files are limited to 25 MB and 200 artifacts per conversation. Artifacts live as long as the
+conversation; deleting it removes its workspace.
+
 ---
 
 ## Architecture

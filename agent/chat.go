@@ -36,6 +36,10 @@ type ChatAgent struct {
 	nonStreamingFn func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn   func() bool  // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn    func() int   // resolver: per-reply output cap (nil/0 = send no cap)
+
+	// artifactPublisher persists files published with publish_artifact; nil = the
+	// tool is not offered (task agents have no conversation transcript).
+	artifactPublisher ArtifactPublisher
 }
 
 func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
@@ -81,11 +85,17 @@ func (c *ChatAgent) SetWebSearch(o WebSearchOpts) { c.webSearch = o }
 // agent. Must be called before Chat; safe to call multiple times.
 func (c *ChatAgent) SetGuard(g *guard.Guard) { c.guard = g }
 
+// SetArtifactPublisher wires the conversation artifact registry used by the
+// publish_artifact tool. Nil keeps the tool out of the run.
+func (c *ChatAgent) SetArtifactPublisher(fn ArtifactPublisher) { c.artifactPublisher = fn }
+
 // chatWorkDirSpec returns a working-directory notice appended to every chat
 // agent's system prompt. Mirrors artifactSpec but without pentest-specific
 // wording such as payload or captured response bodies would be odd in a general assistant.
 func chatWorkDirSpec(workDir string, langs ...locale.Lang) string {
-	return locale.Text(locale.First(langs), "\n\n**File output rules**: Write all files to the working directory ") + workDir + locale.Text(locale.First(langs), " (the default CWD; use relative paths or this absolute path). Do not write to /tmp or other absolute paths.")
+	lang := locale.First(langs)
+	return locale.Text(lang, "\n\n**File output rules**: Write all files to the working directory ") + workDir + locale.Text(lang, " (the default CWD; use relative paths or this absolute path). Do not write to /tmp or other absolute paths.") +
+		locale.Text(lang, "\n\n**Deliverables**: after writing a file the user should receive (an HTML report, image, CSV, PDF), call publish_artifact with its relative path so the chat shows a download card; HTML reports also get an inline sandboxed preview. Write HTML as one self-contained document with inline CSS/SVG and no scripts or external resources, since the preview blocks them.")
 }
 
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
@@ -118,8 +128,20 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 
 	// Per-session working directory: <workDir>/sessions/<sessionID>/
 	// Isolates file writes across conversations, mirroring how workers use i<intentID>/.
+	// A conversation turn overrides it with that conversation's shared workspace so
+	// every participant of a joint thread writes into the same directory.
 	sessionWorkDir := filepath.Join(c.workDir, "sessions", sessionID)
+	if root := WorkspaceRootFrom(ctx); root != "" {
+		sessionWorkDir = root
+	}
 	_ = os.MkdirAll(sessionWorkDir, 0o755)
+	ctx = WithWorkspaceRoot(ctx, sessionWorkDir)
+	if c.artifactPublisher != nil && intercept.ConvIDFromContext(ctx) > 0 {
+		publish := c.artifactPublisher
+		ctx = WithArtifactPublisher(ctx, func(ctx context.Context, root, rel, title string) (ArtifactRef, error) {
+			return publish(ctx, root, rel, title)
+		})
+	}
 	ctx = WithBrowserShots(ctx, c.workDir, ChatShotDir(c.workDir, sessionID))
 	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
 
@@ -127,6 +149,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
 	// have no tools-table rows, so they always pass through.
 	base := actool.DefaultTools()
+	if artifactPublisherFrom(ctx) != nil {
+		base = append(base, artifactTool())
+	}
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()

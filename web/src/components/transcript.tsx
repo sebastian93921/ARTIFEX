@@ -26,6 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ApprovalDetail } from "@/components/approval-records";
+import { ArtifactCard } from "@/components/artifact-card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Activity, BrowserShot as BrowserShotData, InterceptPending } from "@/lib/types";
 
@@ -87,6 +88,8 @@ type Group =
   | { type: "round"; key: number; label: string }
   | { type: "tool"; key: number; worker: string; use?: Activity; result?: Activity }
   | { type: "msg"; key: number; worker: string; steps: Activity[] }
+  | { type: "artifact"; key: number; step: Activity }
+  | { type: "note"; key: number; step: Activity }
   | { type: "intercept"; key: number; step: Activity };
 
 function groupSteps(steps: Activity[], chat: boolean): Group[] {
@@ -100,6 +103,14 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
     }
     if (s.kind === "intercept_request") {
       out.push({ type: "intercept", key: s.seq, step: s });
+      continue;
+    }
+    if (s.kind === "artifact") {
+      out.push({ type: "artifact", key: s.seq, step: s });
+      continue;
+    }
+    if (s.kind === "workspace") {
+      out.push({ type: "note", key: s.seq, step: s });
       continue;
     }
     if (s.kind === "user" || s.kind === "intent") {
@@ -765,6 +776,23 @@ function AnswerBlock({ step, getDetail, showWorker = false }: { step: Activity; 
   );
 }
 
+// WorkspaceNote is the compact audit line for workspace events (e.g. cleanup) and
+// for an artifact card whose metadata is unavailable.
+function WorkspaceNote({ step }: { step: Activity }) {
+  "use no memo";
+  const { t: swt } = useI18n();
+
+  return (
+    <div className="my-2 flex min-w-0 items-center gap-2 rounded-md border border-dashed px-2.5 py-1 text-[11px] text-muted-foreground">
+      <Wrench className="size-3 shrink-0" aria-label={swt("interface.m2921")} />
+      <span className="min-w-0 flex-1 truncate" title={step.summary}>
+        {step.summary}
+      </span>
+      <ActivityTime ts={step.ts} />
+    </div>
+  );
+}
+
 // ExecView renders an agent execution replay (planner / worker / main agent) in
 // the compact, grouped, expand-to-detail format — thinking, tool calls/results,
 // and (for the main agent) the human turns. Worker lane chips show only when the
@@ -775,6 +803,7 @@ function ExecView({
   chat,
   fetchDetail,
   focusedSeq,
+  conversationId,
   showWorkerIdentity = false,
 }: {
   activity: Activity[];
@@ -782,6 +811,7 @@ function ExecView({
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  conversationId?: number;
   showWorkerIdentity?: boolean;
 }) {
   "use no memo";
@@ -817,6 +847,14 @@ function ExecView({
           />
         ) : g.type === "intercept" ? (
           <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} />
+        ) : g.type === "artifact" ? (
+          g.step.metadata?.artifact && conversationId != null ? (
+            <ArtifactCard key={"ar" + g.key} conversationId={conversationId} artifact={g.step.metadata.artifact} />
+          ) : (
+            <WorkspaceNote key={"ar" + g.key} step={g.step} />
+          )
+        ) : g.type === "note" ? (
+          <WorkspaceNote key={"wn" + g.key} step={g.step} />
         ) : (
           <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />
         ),
@@ -835,6 +873,7 @@ export function Transcript({
   chat,
   fetchDetail,
   focusedSeq,
+  conversationId,
   showWorkerIdentity = false,
 }: {
   activity: Activity[];
@@ -843,6 +882,7 @@ export function Transcript({
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  conversationId?: number;
   showWorkerIdentity?: boolean;
 }) {
   "use no memo";
@@ -862,7 +902,15 @@ export function Transcript({
   }, [focusedSeq]);
   return (
     <div ref={transcriptRef} className="flex flex-col gap-1" style={focusPadding ? { paddingBlock: focusPadding } : undefined}>
-      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} showWorkerIdentity={showWorkerIdentity} />
+      <ExecView
+        activity={activity}
+        taskId={taskId}
+        chat={chat}
+        fetchDetail={fetchDetail}
+        focusedSeq={focusedSeq}
+        conversationId={conversationId}
+        showWorkerIdentity={showWorkerIdentity}
+      />
       {live && (
         <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
           <span className="flex gap-1">

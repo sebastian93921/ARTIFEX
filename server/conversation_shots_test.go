@@ -131,10 +131,10 @@ func TestConversationMessagesCarryBrowserShotMetadata(t *testing.T) {
 	}
 }
 
-// TestConversationDeleteRemovesSessionShots keeps deleted threads from leaving
-// screenshots behind, on single and batch deletion, without touching other
-// sessions or the session's non-screenshot files.
-func TestConversationDeleteRemovesSessionShots(t *testing.T) {
+// TestConversationDeleteRemovesWorkspace keeps deleted threads from leaving any
+// workspace files (screenshots, artifacts, uploads) behind, on single and batch
+// deletion, without touching other conversations.
+func TestConversationDeleteRemovesWorkspace(t *testing.T) {
 	s, pg := conversationTestServer(t)
 	single := createTestConversation(t, pg)
 	batched := createTestConversation(t, pg)
@@ -143,21 +143,21 @@ func TestConversationDeleteRemovesSessionShots(t *testing.T) {
 	singleDir := filepath.Join(s.m.dir, "sessions", s.convBusyKey(single.ID))
 	singleShot := writeSessionFile(t, filepath.Join(singleDir, "browser-shots"), "browser-1.png")
 	legacyShot := writeSessionFile(t, singleDir, "browser-2.png")
-	keepFile := writeSessionFile(t, filepath.Join(singleDir, "notes"), "keep.txt")
+	artifactFile := writeSessionFile(t, filepath.Join(singleDir, "reports"), "report.html")
 	batchedShot := writeSessionFile(t, filepath.Join(s.m.dir, "sessions", s.convBusyKey(batched.ID), "browser-shots"), "browser-3.png")
 	keptShot := writeSessionFile(t, filepath.Join(s.m.dir, "sessions", s.convBusyKey(kept.ID), "browser-shots"), "browser-4.png")
+	if _, err := pg.UpsertConversationArtifact(single.ID, "reports/report.html", "report.html", 4, "text/html", ""); err != nil {
+		t.Fatal(err)
+	}
 
 	rec := conversationRequest(s.pgDeleteConversation, http.MethodDelete, single.ID, "", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("single delete: status %d: %s", rec.Code, rec.Body.String())
 	}
-	for _, gone := range []string{singleShot, legacyShot} {
+	for _, gone := range []string{singleShot, legacyShot, artifactFile, singleDir} {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Fatalf("single delete left %s behind: %v", gone, err)
 		}
-	}
-	if _, err := os.Stat(keepFile); err != nil {
-		t.Fatalf("single delete removed a non-screenshot session file: %v", err)
 	}
 	for _, alive := range []string{batchedShot, keptShot} {
 		if _, err := os.Stat(alive); err != nil {
@@ -174,7 +174,7 @@ func TestConversationDeleteRemovesSessionShots(t *testing.T) {
 		t.Fatalf("batch delete: status %d: %s", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(filepath.Dir(batchedShot)); !os.IsNotExist(err) {
-		t.Fatalf("batch delete left the screenshot dir behind: %v", err)
+		t.Fatalf("batch delete left the workspace dir behind: %v", err)
 	}
 	if _, err := os.Stat(keptShot); err != nil {
 		t.Fatalf("batch delete touched an unselected session: %v", err)
