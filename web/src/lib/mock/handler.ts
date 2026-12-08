@@ -2386,9 +2386,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       conversations: cloneDemoFixture(
         mockConversations.map((conversation) => ({
           ...conversation,
-          running: mockRetests.some(
-            (item) => item.conversation_id === conversation.id && ["pending", "running"].includes(item.status),
-          ),
+          running:
+            mockRetests.some(
+              (item) => item.conversation_id === conversation.id && ["pending", "running"].includes(item.status),
+            ) ||
+            Object.values(mockConversationRetests).some((items) =>
+              items.some((item) => item.conversation_id === conversation.id && item.status === "running"),
+            ),
         })),
       ),
     };
