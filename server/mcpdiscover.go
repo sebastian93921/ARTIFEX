@@ -2,12 +2,12 @@ package server
 
 import (
 	"context"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"log"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/mcphttp"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/mcphttp"
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
 )

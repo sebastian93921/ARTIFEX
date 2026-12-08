@@ -7,7 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"io"
 	"io/fs"
 	"log"
@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/internal/archivefs"
-	"github.com/sebastian93921/artifex/traffic"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/internal/archivefs"
+	"github.com/sebastianmkk/artifex/traffic"
 )
 
 type Store struct {

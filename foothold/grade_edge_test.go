@@ -6,7 +6,7 @@ package foothold
 import (
 	"testing"
 
-	"github.com/sebastian93921/artifex/attack"
+	"github.com/sebastianmkk/artifex/attack"
 )
 
 func TestFHEdgeGradeRuleOnlyNotNarrative(t *testing.T) {

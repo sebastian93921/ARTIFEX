@@ -3,7 +3,7 @@ package llmpool
 import (
 	"context"
 	"errors"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"iter"
 	"log"
 	"regexp"

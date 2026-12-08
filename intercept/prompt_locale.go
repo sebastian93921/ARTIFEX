@@ -1,6 +1,6 @@
 package intercept
 
-import "github.com/sebastian93921/artifex/locale"
+import "github.com/sebastianmkk/artifex/locale"
 
 func init() {
 	locale.Register(JudgeContextBoundary, JudgeContextBoundary)

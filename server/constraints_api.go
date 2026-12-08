@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // Manual constraint CRUD from overview management, plus injection-scope settings. These allow/deny constraints

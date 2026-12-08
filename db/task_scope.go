@@ -2,7 +2,7 @@ package db
 
 import (
 	"database/sql"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"net"
 	"strconv"
 	"strings"

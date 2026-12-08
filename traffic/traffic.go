@@ -13,7 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"io"
 	"io/fs"
 	"log"
@@ -34,7 +34,7 @@ import (
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 	_ "modernc.org/sqlite"
 )
 

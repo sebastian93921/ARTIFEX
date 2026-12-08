@@ -86,7 +86,7 @@ ARTIFEX 設計成可以完全喺你自己嘅硬件上運行。任何 OpenAI/Anth
 ### 方式一：一鍵安裝腳本（推薦）
 
 ```bash
-git clone https://github.com/sebastian93921/ARTIFEX.git
+git clone https://github.com/sebastianmkk/ARTIFEX.git
 cd artifex
 ./install.sh
 ```
@@ -103,7 +103,7 @@ cd artifex
 ### 方式二：Docker Compose（手動）
 
 ```bash
-git clone https://github.com/sebastian93921/ARTIFEX.git
+git clone https://github.com/sebastianmkk/ARTIFEX.git
 cd artifex
 cp .env.example .env          # 設置 POSTGRES_PASSWORD，可選 ANTHROPIC_API_KEY
 docker build --network=host -t artifex:local .   # 用 host network：主機經 VPN 時 BuildKit bridge 可能 TLS timeout
@@ -141,7 +141,7 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 ./start.sh
 ```
 
-> 為兼容上游，構建源路徑保持 `./cmd/artifex`，Go module 保持 `github.com/sebastian93921/artifex`。僅輸出的二進制名為 `artifex`。
+> 為兼容上游，構建源路徑保持 `./cmd/artifex`，Go module 保持 `github.com/sebastianmkk/artifex`。僅輸出的二進制名為 `artifex`。
 
 > 請用 `start.sh` / `start.bat` 啓動，而不是直接運行 `./artifex`。它是個守護腳本：程序退出後按退出碼決定是否重新拉起；直接運行 `./artifex` 時，崩潰後不會被重新拉起。
 > 後台常駐：`nohup ./start.sh >artifex.log 2>&1 &`。
@@ -263,6 +263,8 @@ server {
 
 ## 開發
 
+本地開發流程（環境準備、前後端雙終端啓動、測試與 Mock 預覽）統一記錄在 **[DEVELOPMENT.md](DEVELOPMENT.md)**。
+
 ### 手動漏洞複測
 
 任務詳情的「複測」頁籤可分頁查看本任務的漏洞，展示每條漏洞的歷次結論與證據，並支持手動發起複測。啓動後保留當前頁籤，顯示轉圈圖標和「複測中」；確認修復後會同步更新漏洞狀態。
@@ -272,17 +274,6 @@ server {
 新版後端首次啓動會預置可編輯的「漏洞複測」（`retester`）agent，可在 agent 管理中配置其提示詞、LLM、運行預算與工具。默認使用其綁定的 LLM，未綁定則使用全局激活配置。當複測會話成功完成且結論為「已修復」時，系統自動將漏洞處置狀態設為「已修復」；執行中、失敗、停止或其他結論則保留原狀態。原始證據與報告始終保留。也可以在狀態下拉菜單中手動選擇「已修復」。
 
 本版本的歷史記錄通過漏洞詳情與會話查看；暫未納入漏洞報告導出與任務歸檔，也不會自動關聯流量捕獲。
-
-### 本地運行與測試
-
-```bash
-./dev.sh    # 後端(:8787) + 流量代理(:8788) + 前端 next dev(:5173) → http://localhost:5173
-```
-
-- 後端：`go run ./cmd/artifex`（不帶 `-tags embedui` 則不內嵌前端）
-- 前端：`cd web && npm run dev`（`/api` 反向代理到後端，帶熱更新）
-- 測試：`go test ./...`（需要 disposable PostgreSQL 資料庫，recipe 見 [AGENTS.md](AGENTS.md)）
-- Mock 預覽（無後端）：`cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
 ---
 

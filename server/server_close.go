@@ -1,8 +1,8 @@
 package server
 
 import (
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/guard"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/guard"
 )
 
 // Close releases process-scoped resources owned by Server. Foothold egress

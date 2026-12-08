@@ -8,11 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/notify"
+	"github.com/sebastianmkk/artifex/notify"
 )
 
 var (

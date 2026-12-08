@@ -1,6 +1,6 @@
 # ARTIFEX installation and deployment
 
-This guide covers Docker-based installation, upgrades, rollback, and the release workflow. For local development without Docker, see `README.md`.
+This guide covers Docker-based installation, upgrades, rollback, and the release workflow. For local development without Docker, see [Local development](#local-development).
 
 ## Choose an installation path
 
@@ -9,6 +9,7 @@ This guide covers Docker-based installation, upgrades, rollback, and the release
 | GHCR image | Normal installation or deploying a published version without compiling |
 | Source Docker build | Testing source changes or a commit without a published image |
 | `./install.sh` | Interactive first-time Docker or local-binary installation |
+| Local development | Backend and hot-reloading frontend from a source checkout without Docker |
 
 For controlled deployments, use an exact version such as `2.3.0` or an image digest. Do not use `latest` as the deployment input.
 
@@ -44,22 +45,22 @@ Replace `2.3.0` with the intended release throughout.
 
 ```bash
 VERSION=2.3.0
-git clone https://github.com/sebastian93921/ARTIFEX.git
+git clone https://github.com/sebastianmkk/ARTIFEX.git
 cd ARTIFEX
 git checkout "v${VERSION}"
 cp .env.example .env
 # Edit .env and set POSTGRES_PASSWORD plus any LLM configuration.
 
-docker pull "ghcr.io/sebastian93921/artifex:${VERSION}"
-docker tag "ghcr.io/sebastian93921/artifex:${VERSION}" artifex:local
+docker pull "ghcr.io/sebastianmkk/artifex:${VERSION}"
+docker tag "ghcr.io/sebastianmkk/artifex:${VERSION}" artifex:local
 docker compose up -d --no-build
 ```
 
 The GHCR workflow publishes `linux/amd64` and `linux/arm64` images. A new tag push also updates the minor and `latest` tags; a manual workflow rerun updates only the immutable version tag. Each release note carries the multi-arch index digest, so a deployment can pin the exact image instead of a tag:
 
 ```bash
-docker pull "ghcr.io/sebastian93921/artifex@sha256:<index-digest>"
-docker tag "ghcr.io/sebastian93921/artifex@sha256:<index-digest>" artifex:local
+docker pull "ghcr.io/sebastianmkk/artifex@sha256:<index-digest>"
+docker tag "ghcr.io/sebastianmkk/artifex@sha256:<index-digest>" artifex:local
 docker compose up -d --no-build
 ```
 
@@ -71,7 +72,7 @@ If GHCR returns `unauthorized`, check that the package is public and the tag exi
 
 ```bash
 VERSION=2.3.0
-git clone https://github.com/sebastian93921/ARTIFEX.git
+git clone https://github.com/sebastianmkk/ARTIFEX.git
 cd ARTIFEX
 git checkout "v${VERSION}"
 python3 scripts/check-version.py "v${VERSION}"
@@ -96,6 +97,10 @@ From a source checkout:
 ```
 
 Choose the Docker installation or local-binary installation. The Docker path also creates `artifex:<VERSION>` and `artifex:local` tags. Agents should not select the installer's automatic Docker/OS package installation without explicit approval.
+
+## Local development
+
+Local development without Docker — prerequisites, the two-terminal backend and frontend workflow, tests, and the mock preview — is documented in **[DEVELOPMENT.md](DEVELOPMENT.md)**. That workflow starts the Go program directly rather than through `start.sh`, so backend changes take effect on restart.
 
 ## Verify the installation
 
@@ -130,8 +135,8 @@ Preserve `./data` and `./skills` as well. Then deploy the exact new version:
 VERSION=2.3.1
 git fetch --tags
 git checkout "v${VERSION}"
-docker pull "ghcr.io/sebastian93921/artifex:${VERSION}"
-docker tag "ghcr.io/sebastian93921/artifex:${VERSION}" artifex:local
+docker pull "ghcr.io/sebastianmkk/artifex:${VERSION}"
+docker tag "ghcr.io/sebastianmkk/artifex:${VERSION}" artifex:local
 docker compose up -d --no-build artifex
 curl -fsS http://127.0.0.1:8787/api/health
 curl -fsS http://127.0.0.1:8787/api/ready
@@ -147,8 +152,8 @@ Retag the previously verified image and recreate only the app:
 
 ```bash
 VERSION=2.3.0
-docker pull "ghcr.io/sebastian93921/artifex:${VERSION}"
-docker tag "ghcr.io/sebastian93921/artifex:${VERSION}" artifex:local
+docker pull "ghcr.io/sebastianmkk/artifex:${VERSION}"
+docker tag "ghcr.io/sebastianmkk/artifex:${VERSION}" artifex:local
 docker compose up -d --no-build artifex
 curl -fsS http://127.0.0.1:8787/api/health
 ```

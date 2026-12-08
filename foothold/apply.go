@@ -5,7 +5,7 @@ package foothold
 // two scores are always reproducible from the row.
 
 import (
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // GradeOf grades an in-memory row.

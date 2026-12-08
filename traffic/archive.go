@@ -6,13 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/sebastian93921/artifex/internal/archivefs"
+	"github.com/sebastianmkk/artifex/internal/archivefs"
 )
 
 // ArchiveSnapshot is the portable traffic subset embedded in one task archive.

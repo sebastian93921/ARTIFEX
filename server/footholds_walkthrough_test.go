@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // TC-WL-01 / TC-WL-02: register -> list -> read -> attempted use must tell the

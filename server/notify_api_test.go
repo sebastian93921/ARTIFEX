@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/notify"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/notify"
 )
 
 // These tests cover finding persistence, event creation, dispatch, and actual HTTP delivery. Never

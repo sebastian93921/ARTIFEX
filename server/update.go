@@ -3,7 +3,7 @@ package server
 import (
 	"sync"
 
-	"github.com/sebastian93921/artifex/selfupdate"
+	"github.com/sebastianmkk/artifex/selfupdate"
 )
 
 // One-click updates were removed: this build is a customized fork, and an

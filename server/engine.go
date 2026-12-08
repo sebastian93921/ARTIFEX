@@ -15,10 +15,10 @@ import (
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/intercept"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/intercept"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 // isFKViolation reports whether err is a Postgres foreign-key violation (SQLSTATE

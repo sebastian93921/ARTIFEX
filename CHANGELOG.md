@@ -121,13 +121,18 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 #### Changed
 
-- Rebranded the fork from ARTEX to ARTIFEX: Go module `github.com/sebastian93921/artifex`, entry
+- Rebranded the fork from ARTEX to ARTIFEX: Go module `github.com/sebastianmkk/artifex`, entry
   point `./cmd/artifex`, `ARTIFEX_*` env/config keys, `artifex_locale` cookie, `artifex` database
   defaults, `ARTIFEX` login username default, executable/archive names and Docker Compose names.
-  Selfupdate now resolves releases from `sebastian93921/ARTIFEX`. Upstream attribution to
+  Selfupdate now resolves releases from `sebastianmkk/ARTIFEX`. Upstream attribution to
   [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) at commit `160fe13` is retained in the
   README credits. Existing databases keep their configured users; the
   `artex` DB name/role must be renamed when upgrading a deployed instance.
+- Renamed the GitHub owner from `sebastian93921` to `sebastianmkk`: the Go module path, the GHCR
+  image repository, the selfupdate release source and every documentation, landing-page and
+  workflow reference now use `sebastianmkk`. GitHub redirects the old repository URLs, but the
+  GHCR namespace does not follow the rename, so pulls from `ghcr.io/sebastian93921/artifex` fail;
+  use `ghcr.io/sebastianmkk/artifex` instead.
 - Removed the internal integration client's name from the public tree: renamed
   `docs/task-integration.md` (was the client-specific contract doc) and its
   cross-repo transport test/env var, and neutralised the retention confirmation

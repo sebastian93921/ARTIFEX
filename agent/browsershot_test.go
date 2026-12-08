@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/internal/browsershot"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/internal/browsershot"
 )
 
 func withFakeCapture(t *testing.T, fn func(browsershot.Config, string) (browsershot.Shot, bool)) {

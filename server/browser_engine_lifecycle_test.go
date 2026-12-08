@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastian93921/artifex/sandbox"
+	"github.com/sebastianmkk/artifex/sandbox"
 )
 
 // fakeSandboxBrowser stands in for *sandbox.Browser so lifecycle tests need no

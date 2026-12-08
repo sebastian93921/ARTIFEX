@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	pgdb "github.com/sebastian93921/artifex/db"
+	pgdb "github.com/sebastianmkk/artifex/db"
 )
 
 // Native backend retention is opt-in. No cron enrollment, destructive startup

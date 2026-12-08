@@ -1,4 +1,4 @@
-module github.com/sebastian93921/artifex
+module github.com/sebastianmkk/artifex
 
 go 1.27.3
 

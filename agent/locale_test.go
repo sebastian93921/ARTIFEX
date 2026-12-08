@@ -2,7 +2,7 @@ package agent
 
 import (
 	"encoding/json"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	actool "github.com/Autumn-27/norma/tool"
 	"strings"
 	"testing"

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
-	pgdb "github.com/sebastian93921/artifex/db"
+	pgdb "github.com/sebastianmkk/artifex/db"
 )
 
 func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastian93921/artifex/agent"
+	"github.com/sebastianmkk/artifex/agent"
 )
 
 func TestEngineDeleteBarrierRejectsNewTaskOperations(t *testing.T) {

@@ -1,6 +1,6 @@
 package agent
 
-import "github.com/sebastian93921/artifex/locale"
+import "github.com/sebastianmkk/artifex/locale"
 
 // opsecBlock is a code-owned OPSEC tail appended to planner and worker system
 // prompts AFTER the rendered body, so a DB prompt edit or target content cannot

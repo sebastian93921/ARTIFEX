@@ -3,7 +3,7 @@ package server
 import (
 	"sync"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // Broadcaster is a per-task in-process pub/sub for live activity events. The

@@ -22,7 +22,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sebastian93921/artifex/attack"
+	"github.com/sebastianmkk/artifex/attack"
 )
 
 // Stage slugs follow the kill chain, not the ATT&CK tactic order: they describe

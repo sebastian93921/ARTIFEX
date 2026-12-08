@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/sandbox/egress"
+	"github.com/sebastianmkk/artifex/sandbox/egress"
 )
 
 func main() {

@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // helper: intent/fact node

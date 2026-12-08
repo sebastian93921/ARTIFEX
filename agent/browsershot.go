@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/norma/tool"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/internal/browsershot"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/internal/browsershot"
 )
 
 // browserMCPToolPrefix marks the browser MCP tools whose results get a page shot.

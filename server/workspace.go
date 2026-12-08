@@ -2,7 +2,7 @@ package server
 
 import (
 	"bytes"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"io"
 	"mime/multipart"
 	"net/http"

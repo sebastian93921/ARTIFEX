@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"iter"
 	"log"
 	"path/filepath"
@@ -15,9 +15,9 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/llmrec"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/llmrec"
 )
 
 type taskAgentBundle struct {

@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/locale"
-	"github.com/sebastian93921/artifex/traffic"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/locale"
+	"github.com/sebastianmkk/artifex/traffic"
 )
 
 // DTO/serialization layer: each handler emits EXACTLY the frontend's spec shapes

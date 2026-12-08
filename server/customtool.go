@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"io"
 	"log"
 	"net/http"
@@ -21,9 +21,9 @@ import (
 
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/sandbox"
-	"github.com/sebastian93921/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/sandbox"
+	"github.com/sebastianmkk/artifex/agent"
 )
 
 // Custom tool executors. Rows with system=false are dispatched by kind:

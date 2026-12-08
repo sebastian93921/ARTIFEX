@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"log"
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/notify"
+	"github.com/sebastianmkk/artifex/notify"
 )
 
 // IM notification channel configuration and event layer. Delivery claiming and transitions are in

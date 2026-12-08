@@ -19,8 +19,8 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/foothold"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/foothold"
 )
 
 type fakeLLM struct {

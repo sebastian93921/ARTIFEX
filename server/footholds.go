@@ -23,12 +23,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/foothold"
-	"github.com/sebastian93921/artifex/guard"
-	"github.com/sebastian93921/artifex/intercept"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/foothold"
+	"github.com/sebastianmkk/artifex/guard"
+	"github.com/sebastianmkk/artifex/intercept"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 // FullAutoRedteamConfirmWord is what the operator must type to enable the

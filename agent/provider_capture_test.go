@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sebastian93921/artifex/llmrec"
+	"github.com/sebastianmkk/artifex/llmrec"
 )
 
 // The transport is the only layer that still sees the wire bodies: norma builds

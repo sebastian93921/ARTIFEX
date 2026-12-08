@@ -1,10 +1,10 @@
 package agent
 
 import (
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"strings"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // constraintBlock renders this task's operation constraints (task_constraints) as a

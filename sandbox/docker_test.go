@@ -12,7 +12,7 @@ import (
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/sebastian93921/artifex/sandbox/egress"
+	"github.com/sebastianmkk/artifex/sandbox/egress"
 )
 
 func TestAllowlistMatches(t *testing.T) {

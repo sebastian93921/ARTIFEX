@@ -2,7 +2,7 @@ package agent
 
 import (
 	"bytes"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"text/template"
 	"time"
 )

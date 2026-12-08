@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 // Scheduler drives P3 triggers: on each tick it fires due interval triggers and

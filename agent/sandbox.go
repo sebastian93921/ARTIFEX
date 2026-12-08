@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sebastian93921/artifex/sandbox"
+	"github.com/sebastianmkk/artifex/sandbox"
 )
 
 // SandboxScope returns extra allowlisted target hosts for a run. The server wires

@@ -16,14 +16,14 @@ import (
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/sebastian93921/artifex/agent"
-	pgdb "github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/enrich"
-	"github.com/sebastian93921/artifex/guard"
-	"github.com/sebastian93921/artifex/intercept"
-	"github.com/sebastian93921/artifex/locale"
-	"github.com/sebastian93921/artifex/sandbox"
-	"github.com/sebastian93921/artifex/traffic"
+	"github.com/sebastianmkk/artifex/agent"
+	pgdb "github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/enrich"
+	"github.com/sebastianmkk/artifex/guard"
+	"github.com/sebastianmkk/artifex/intercept"
+	"github.com/sebastianmkk/artifex/locale"
+	"github.com/sebastianmkk/artifex/sandbox"
+	"github.com/sebastianmkk/artifex/traffic"
 )
 
 // Task is one engagement: a description + goal + its own exploration store,

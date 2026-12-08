@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 func TestAssetInterceptLocalizedValidationPreservesRules(t *testing.T) {

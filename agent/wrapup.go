@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"strings"
 
 	"github.com/Autumn-27/norma/harness"

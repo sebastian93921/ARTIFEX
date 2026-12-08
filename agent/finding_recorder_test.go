@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/evidence"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/evidence"
 )
 
 type failingFindingRecorder struct{}

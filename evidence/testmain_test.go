@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // Initialize an explicitly configured fresh database before taking the same

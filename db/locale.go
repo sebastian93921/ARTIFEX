@@ -1,6 +1,6 @@
 package db
 
-import "github.com/sebastian93921/artifex/locale"
+import "github.com/sebastianmkk/artifex/locale"
 
 // legacyBuiltinMetadata contains exact upstream seed values solely for compatibility.
 // Stored user text is never rewritten; only known defaults are rendered differently.

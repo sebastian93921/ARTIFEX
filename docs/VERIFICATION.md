@@ -41,4 +41,4 @@ The unchanged npm dependency set reports **14 audit findings: 1 critical, 9 high
 - User-entered text, stored evidence, edited prompts, wire identifiers, legacy parsing markers, Unicode fixtures, and original upstream screenshots retain their original content. The app does not translate arbitrary user data or third-party tool output.
 - Historical validation documents under `sidequestion/` describe upstream work, not new ARTIFEX runs.
 
-Current remote checks are available in [GitHub Actions](https://github.com/sebastian93921/ARTIFEX/actions/workflows/ci.yml).
+Current remote checks are available in [GitHub Actions](https://github.com/sebastianmkk/ARTIFEX/actions/workflows/ci.yml).

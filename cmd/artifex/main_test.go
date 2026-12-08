@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sebastian93921/artifex/agent"
+	"github.com/sebastianmkk/artifex/agent"
 )
 
 func TestShutdownContextPreservesNamedCause(t *testing.T) {

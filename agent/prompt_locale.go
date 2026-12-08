@@ -3,7 +3,7 @@ package agent
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 // Hashes identify exact upstream stock templates without storing or rewriting

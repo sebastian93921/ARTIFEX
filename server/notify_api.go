@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/notify"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/notify"
 )
 
 // Notification HTTP endpoints are all behind requireAuth in Handler, matching

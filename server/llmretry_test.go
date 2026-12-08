@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // Without configuration, all resolved values must remain zero, preserving SDK/task_llm built-in defaults

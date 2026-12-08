@@ -21,10 +21,10 @@ import (
 
 	actool "github.com/Autumn-27/norma/tool"
 
-	"github.com/sebastian93921/artifex/attack"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/foothold"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/attack"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/foothold"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 // FootholdPolicy is the effective switch state for one task.

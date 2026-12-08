@@ -7,14 +7,14 @@ import (
 	"database/sql"
 	_ "embed"
 	"errors"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql driver ("pgx")
-	"github.com/sebastian93921/artifex/config"
+	"github.com/sebastianmkk/artifex/config"
 )
 
 //go:embed schema.sql

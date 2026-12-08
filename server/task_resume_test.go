@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 func resumeTestServer(t *testing.T) (*Server, *Manager, string) {

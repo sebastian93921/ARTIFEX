@@ -11,7 +11,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"io"
 	"log"
 	"net/http"
@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/llmrec"
+	"github.com/sebastianmkk/artifex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"

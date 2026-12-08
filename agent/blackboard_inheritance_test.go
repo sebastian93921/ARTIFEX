@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
 

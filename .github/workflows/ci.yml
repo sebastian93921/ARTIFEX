@@ -94,7 +94,7 @@ jobs:
           import (
             "log"
             "os"
-            "github.com/sebastian93921/artifex/db"
+            "github.com/sebastianmkk/artifex/db"
           )
           func main() {
             store, err := db.Open(os.Getenv("ARTIFEX_PG_DSN"))
