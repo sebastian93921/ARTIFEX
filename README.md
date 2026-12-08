@@ -394,8 +394,14 @@ the vulnerability report export or the task archive, and it is not auto-linked t
 
 ### Local run and tests
 
+Run the backend and frontend in separate terminals:
+
 ```bash
-./dev.sh    # backend(:8787) + traffic proxy(:8788) + frontend next dev(:5173) → http://localhost:5173
+# Terminal 1: backend (requires config.json or ARTIFEX_PG_DSN)
+go run ./cmd/artifex -addr :8787 -proxy 127.0.0.1:8788
+
+# Terminal 2: frontend with hot reload at http://localhost:5173
+cd web && npm run dev
 ```
 
 - Backend: `go run ./cmd/artifex` (without `-tags embedui` the frontend is not embedded)

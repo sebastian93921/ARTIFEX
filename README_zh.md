@@ -275,8 +275,14 @@ server {
 
 ### 本地運行與測試
 
+在兩個獨立終端分別啟動後端與前端：
+
 ```bash
-./dev.sh    # 後端(:8787) + 流量代理(:8788) + 前端 next dev(:5173) → http://localhost:5173
+# 終端 1：後端（需要 config.json 或 ARTIFEX_PG_DSN）
+go run ./cmd/artifex -addr :8787 -proxy 127.0.0.1:8788
+
+# 終端 2：前端熱更新，開啟 http://localhost:5173
+cd web && npm run dev
 ```
 
 - 後端：`go run ./cmd/artifex`（不帶 `-tags embedui` 則不內嵌前端）
