@@ -1,72 +1,182 @@
 name: release
 
+# Tag-driven release: verifies version metadata, publishes the multi-arch GHCR
+# image, then creates the GitHub Release with the image digest in its notes.
+#
+# Image tags:
+#   <version>        immutable full version from VERSION, pushed by every run
+#   <major>.<minor>  mutable alias, only on a push of a release tag
+#   latest           mutable alias, only on a push of a release tag
+#
+# Job output contract consumed by the release-notes job:
+#   image.version    2.3.0                                  (from VERSION)
+#   image.image      ghcr.io/sebastian93921/artifex         (repository)
+#   image.digest     sha256:...                             (multi-arch index digest)
+#   image.reference  ghcr.io/sebastian93921/artifex@sha256:...
+#   image.tags       newline-separated tags pushed by this run
+
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (for example v2.3.0)"
+        description: "Release tag to publish (for example v2.3.0)"
         required: true
         type: string
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+# Serialize releases so two runs cannot race on the mutable aliases.
+concurrency:
+  group: release-images
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPOSITORY: ghcr.io/sebastian93921/artifex
+  IMAGE_PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
-  release:
+  image:
+    name: Publish multi-arch image
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      image: ${{ steps.meta.outputs.image }}
+      digest: ${{ steps.verify.outputs.digest }}
+      reference: ${{ steps.verify.outputs.reference }}
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag_name || github.ref_name }}
-      - name: Check release version
-        run: python3 scripts/check-version.py "${{ inputs.tag_name || github.ref_name }}"
-      - name: Extract current release notes
-        run: python3 scripts/release-notes.py CHANGELOG.md > RELEASE_NOTES.md
-      - name: Prepare image metadata
-        id: image
+
+      - name: Resolve image version and tags
+        id: meta
+        env:
+          RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
+          # Mutable aliases move only when a release tag itself is pushed. A manual
+          # dispatch, a branch push or any other event publishes the immutable
+          # version tag alone.
+          MUTABLE_ALIASES: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
         run: |
-          version="$(cat VERSION)"
-          minor="${version%.*}"
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/artifex"
-          tags="${image}:${version}"
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            tags="${tags},${image}:${minor},${image}:latest"
+          set -euo pipefail
+          python3 scripts/check-version.py "${RELEASE_TAG}"
+          version="$(tr -d '[:space:]' < VERSION)"
+          core="${version%%[-+]*}"   # 2.3.0-rc.1 -> 2.3.0
+          rest="${core#*.}"
+          minor="${core%%.*}.${rest%%.*}"
+          tags_file="${RUNNER_TEMP}/image-tags.txt"
+          printf '%s\n' "${IMAGE_REPOSITORY}:${version}" > "${tags_file}"
+          mutable=false
+          # Prereleases never move the minor/latest aliases.
+          if [ "${MUTABLE_ALIASES}" = "true" ] && [ "${version}" = "${core}" ]; then
+            printf '%s\n' "${IMAGE_REPOSITORY}:${minor}" "${IMAGE_REPOSITORY}:latest" >> "${tags_file}"
+            mutable=true
           fi
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
-          echo "tags=${tags}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "version=${version}"
+            echo "minor=${minor}"
+            echo "image=${IMAGE_REPOSITORY}"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "mutable=${mutable}"
+            echo "tags<<__TAGS__"
+            cat "${tags_file}"
+            echo "__TAGS__"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Publishing ${IMAGE_REPOSITORY}:${version} (minor ${minor}, mutable aliases: ${mutable})"
+
       - uses: docker/setup-qemu-action@v3
+
       - uses: docker/setup-buildx-action@v3
+
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push GHCR image
+
+      - name: Build and push multi-arch image
         id: build
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ env.IMAGE_PLATFORMS }}
           push: true
-          tags: ${{ steps.image.outputs.tags }}
-          build-args: VERSION=${{ steps.image.outputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
           labels: |
-            org.opencontainers.image.version=${{ steps.image.outputs.version }}
-            org.opencontainers.image.revision=${{ steps.image.outputs.sha }}
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=ARTIFEX
+            org.opencontainers.image.description=ARTIFEX security testing platform
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.commit }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Add image to release notes
+
+      - name: Verify multi-arch index digest
+        id: verify
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          set -euo pipefail
+          if [ -z "${DIGEST}" ]; then
+            echo "::error::the build did not export an image digest"
+            exit 1
+          fi
+          docker buildx imagetools inspect --raw "${IMAGE}@${DIGEST}" > "${RUNNER_TEMP}/index.json"
+          python3 scripts/check-image-digest.py "${RUNNER_TEMP}/index.json" --platforms "${IMAGE_PLATFORMS}"
+          {
+            echo "digest=${DIGEST}"
+            echo "reference=${IMAGE}@${DIGEST}"
+          } >> "${GITHUB_OUTPUT}"
+
+  release:
+    name: Publish release notes
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref_name }}
+
+      - name: Check release version
+        env:
+          RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
+        run: python3 scripts/check-version.py "${RELEASE_TAG}"
+
+      - name: Extract current release notes
+        run: python3 scripts/release-notes.py CHANGELOG.md > RELEASE_NOTES.md
+
+      - name: Add published image reference
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+          VERSION: ${{ needs.image.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          REFERENCE: ${{ needs.image.outputs.reference }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DIGEST}" ] || [ -z "${REFERENCE}" ]; then
+            echo "::error::the image job did not export an index digest; refusing to publish release notes"
+            exit 1
+          fi
           {
             printf '\n## Container image\n\n'
-            printf '`ghcr.io/%s/artifex:%s`\n\n' "${GITHUB_REPOSITORY_OWNER}" "${{ steps.image.outputs.version }}"
-            printf 'Multi-arch digest: `%s`\n' "${{ steps.build.outputs.digest }}"
+            printf "\`%s\`\n\n" "${REFERENCE}"
+            printf -- "- Immutable tag: \`%s:%s\`\n" "${IMAGE}" "${VERSION}"
+            printf -- "- Multi-arch index digest: \`%s\`\n" "${DIGEST}"
+            printf -- "- Platforms: \`linux/amd64\`, \`linux/arm64\`\n"
           } >> RELEASE_NOTES.md
+
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag_name || github.ref_name }}

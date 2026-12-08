@@ -15,9 +15,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend /src/web/out/ ./server/webui/dist/
-RUN VERSION="${VERSION:-$(cat VERSION)}" && \
+RUN version="${VERSION:-$(cat VERSION 2>/dev/null | tr -d '[:space:]')}"; \
+    if [ -z "${version}" ]; then \
+      echo "error: VERSION is empty; pass --build-arg VERSION=<x.y.z> or check out the VERSION file" >&2; \
+      exit 1; \
+    fi; \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -tags embedui -trimpath \
-    -ldflags "-s -w -X main.version=${VERSION}" -o /artifex ./cmd/artifex
+    -ldflags "-s -w -X main.version=${version}" -o /artifex ./cmd/artifex
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags "-s -w" -o /artifex-egress ./cmd/artifex-egress
 
