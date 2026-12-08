@@ -435,20 +435,18 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	msg := strings.TrimSpace(req.Message)
-	// Agent tokens are thread metadata, not request text: strip a joint thread's
-	// participants and refuse naming an agent outside it. Single-agent threads
-	// keep their previous behaviour for every other token.
-	stripped, err := s.stripAgentMentions(pg, msg, c.AgentKey, c.Participants, locale.FromContext(r.Context()))
+	// Preserve the user's visible message, but send only the request text to the
+	// agents. A joint thread still rejects mentions outside its fixed roster.
+	agentText, err := s.stripAgentMentions(pg, msg, c.AgentKey, c.Participants, locale.FromContext(r.Context()))
 	if err != nil {
 		writeChatParticipantsError(w, err)
 		return
 	}
-	msg = stripped
-	if msg == "" && len(req.Attachments) == 0 {
+	if agentText == "" && len(req.Attachments) == 0 {
 		writeErr(w, 400, locale.Text(responseLanguage(w), "Message is required"))
 		return
 	}
-	agentMessage, ok := s.prepareChatMentionMessage(w, msg)
+	agentMessage, ok := s.prepareChatMentionMessage(w, agentText)
 	if !ok {
 		return
 	}

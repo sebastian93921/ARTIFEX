@@ -204,8 +204,8 @@ func TestJointConversationRejectsForeignAgentMention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) == 0 || items[0].Summary != "check this" {
-		t.Fatalf("stored user turn=%+v", items)
+	if len(items) == 0 || items[0].Summary != "@[agent#pentester] check this" {
+		t.Fatalf("stored user turn must preserve visible agent tags: %+v", items)
 	}
 }
 
