@@ -22,6 +22,8 @@ def read_version() -> str:
     version = path.read_text().strip()
     if not VERSION_RE.fullmatch(version):
         fail(f"VERSION is not a semantic version: {version!r}")
+    if "+" in version:
+        fail(f"VERSION {version!r} carries build metadata; Docker image tags cannot contain '+'")
     return version
 
 

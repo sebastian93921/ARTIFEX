@@ -8,9 +8,10 @@ name: release
 #   <major>.<minor>  mutable alias, only on a push of a release tag
 #   latest           mutable alias, only on a push of a release tag
 #
-# A workflow_dispatch run with dry_run=true validates the path without
-# publishing: the image is built but not pushed, the notes are written without
-# an image section and uploaded as an artifact, and no release is created. The
+# A workflow_dispatch run with dry_run=true validates the selected workflow ref
+# without requiring the release tag to exist: the image is built but not pushed,
+# the notes are written without an image section and uploaded as an artifact,
+# and no release is created. The
 # release job only advertises an image the image job published and verified, so
 # a failed or skipped publish can never be described in a release.
 #
@@ -69,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag_name || github.ref_name }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && github.ref || inputs.tag_name || github.ref_name }}
 
       - name: Resolve image version and tags
         id: meta
@@ -171,7 +172,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag_name || github.ref_name }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && github.ref || inputs.tag_name || github.ref_name }}
 
       - name: Check release version
         env:

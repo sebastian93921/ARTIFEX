@@ -109,6 +109,12 @@ class ReleaseWorkflowStructureTest(unittest.TestCase):
         self.assertEqual(step["if"], "needs.image.outputs.published == 'true'")
         self.assertIn('grep -qF "${DIGEST}" RELEASE_NOTES.md', step["run"])
 
+    def test_dry_run_does_not_require_the_release_tag_to_exist(self):
+        expected = "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && github.ref || inputs.tag_name || github.ref_name }}"
+        for job in (self.image, self.release):
+            checkout = next(step for step in steps(job) if step.get("uses") == "actions/checkout@v4")
+            self.assertEqual(checkout["with"]["ref"], expected)
+
     def test_unpublished_runs_upload_notes_and_create_no_release(self):
         upload = step_named(self.release, "Upload notes without an image section")
         self.assertEqual(upload["if"], "needs.image.outputs.published != 'true'")
