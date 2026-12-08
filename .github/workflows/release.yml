@@ -8,12 +8,19 @@ name: release
 #   <major>.<minor>  mutable alias, only on a push of a release tag
 #   latest           mutable alias, only on a push of a release tag
 #
+# A workflow_dispatch run with dry_run=true validates the path without
+# publishing: the image is built but not pushed, the notes are written without
+# an image section and uploaded as an artifact, and no release is created. The
+# release job only advertises an image the image job published and verified, so
+# a failed or skipped publish can never be described in a release.
+#
 # Job output contract consumed by the release-notes job:
 #   image.version    2.3.0                                  (from VERSION)
 #   image.image      ghcr.io/sebastian93921/artifex         (repository)
 #   image.digest     sha256:...                             (multi-arch index digest)
 #   image.reference  ghcr.io/sebastian93921/artifex@sha256:...
 #   image.tags       newline-separated tags pushed by this run
+#   image.published  true only when the index was pushed and verified
 
 on:
   push:
@@ -24,6 +31,11 @@ on:
         description: "Release tag to publish (for example v2.3.0)"
         required: true
         type: string
+      dry_run:
+        description: "Validate the release without publishing an image or creating a release"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -44,12 +56,16 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      # True for tag pushes and ordinary dispatches; false only for a dry run.
+      PUBLISH: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
     outputs:
       version: ${{ steps.meta.outputs.version }}
       image: ${{ steps.meta.outputs.image }}
       digest: ${{ steps.verify.outputs.digest }}
       reference: ${{ steps.verify.outputs.reference }}
       tags: ${{ steps.meta.outputs.tags }}
+      published: ${{ steps.verify.outputs.published }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,18 +111,19 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push multi-arch image
+      - name: Build multi-arch image
         id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: ${{ env.IMAGE_PLATFORMS }}
-          push: true
+          push: ${{ env.PUBLISH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
@@ -122,6 +139,7 @@ jobs:
 
       - name: Verify multi-arch index digest
         id: verify
+        if: env.PUBLISH == 'true'
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -136,7 +154,13 @@ jobs:
           {
             echo "digest=${DIGEST}"
             echo "reference=${IMAGE}@${DIGEST}"
+            echo "published=true"
           } >> "${GITHUB_OUTPUT}"
+
+      - name: Report dry run
+        if: env.PUBLISH != 'true'
+        run: |
+          echo "::notice::dry_run=true: built without pushing, so no digest was published"
 
   release:
     name: Publish release notes
@@ -154,10 +178,13 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
         run: python3 scripts/check-version.py "${RELEASE_TAG}"
 
+      # Unchanged extraction: still only the CHANGELOG "Latest changes" section,
+      # so the notes keep the same commits and PRs as before.
       - name: Extract current release notes
         run: python3 scripts/release-notes.py CHANGELOG.md > RELEASE_NOTES.md
 
       - name: Add published image reference
+        if: needs.image.outputs.published == 'true'
         env:
           IMAGE: ${{ needs.image.outputs.image }}
           VERSION: ${{ needs.image.outputs.version }}
@@ -165,19 +192,43 @@ jobs:
           REFERENCE: ${{ needs.image.outputs.reference }}
         run: |
           set -euo pipefail
-          if [ -z "${DIGEST}" ] || [ -z "${REFERENCE}" ]; then
-            echo "::error::the image job did not export an index digest; refusing to publish release notes"
+          if [ -z "${IMAGE}" ] || [ -z "${VERSION}" ] || [ -z "${DIGEST}" ] || [ -z "${REFERENCE}" ]; then
+            echo "::error::the image job did not export a published digest; refusing to write release notes"
             exit 1
           fi
-          {
-            printf '\n## Container image\n\n'
-            printf "\`%s\`\n\n" "${REFERENCE}"
-            printf -- "- Immutable tag: \`%s:%s\`\n" "${IMAGE}" "${VERSION}"
-            printf -- "- Multi-arch index digest: \`%s\`\n" "${DIGEST}"
-            printf -- "- Platforms: \`linux/amd64\`, \`linux/arm64\`\n"
-          } >> RELEASE_NOTES.md
+          python3 scripts/release-image-notes.py \
+            --repository "${IMAGE}" \
+            --version "${VERSION}" \
+            --digest "${DIGEST}" \
+            --reference "${REFERENCE}" \
+            --platforms "${IMAGE_PLATFORMS}" >> RELEASE_NOTES.md
+
+      - name: Verify notes carry the published digest
+        if: needs.image.outputs.published == 'true'
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          grep -qF "${DIGEST}" RELEASE_NOTES.md || {
+            echo "::error::release notes do not contain the published image digest"
+            exit 1
+          }
+
+      - name: Upload notes without an image section
+        if: needs.image.outputs.published != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes-preview
+          path: RELEASE_NOTES.md
+          if-no-files-found: error
+
+      - name: Skip release creation without a published image
+        if: needs.image.outputs.published != 'true'
+        run: |
+          echo "::notice::no image was published by this run, so no release was created"
 
       - uses: softprops/action-gh-release@v2
+        if: needs.image.outputs.published == 'true'
         with:
           tag_name: ${{ inputs.tag_name || github.ref_name }}
           name: ARTIFEX ${{ inputs.tag_name || github.ref_name }}

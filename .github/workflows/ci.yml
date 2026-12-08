@@ -77,6 +77,8 @@ jobs:
         run: |
           for script in *.sh; do bash -n "$script"; done
           sh -n start.sh
+      - name: Test release scripts
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
       - name: Run all Go packages with separate disposable databases
         env:
           PGHOST: localhost

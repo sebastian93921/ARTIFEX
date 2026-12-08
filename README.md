@@ -158,6 +158,18 @@ docker compose up -d --no-build
 - `ghcr.io/sebastian93921/artifex@sha256:<index-digest>` — digest-pinned reference to the
   multi-arch image index, also attached to the GitHub release notes
 
+Each release note lists that digest-pinned reference with the immutable tag, so
+a deployment can be pinned without trusting a mutable alias:
+
+```bash
+docker pull ghcr.io/sebastian93921/artifex@sha256:<index-digest>
+```
+
+The notes are only created after the image job published and verified the
+multi-arch index. A `workflow_dispatch` run with `dry_run: true` builds without
+pushing, uploads the notes without an image section as an artifact, and creates
+no release.
+
 The image bundles common tools (ripgrep/curl/vim/npm/nmap…); `./skills` and `./data` are
 bind-mounted so they persist.
 

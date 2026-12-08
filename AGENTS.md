@@ -10,6 +10,7 @@ acting, inspect the current workflows, Compose files, configuration, and running
 installation. Use only the documented GHCR, source-build, or `install.sh` paths.
 
 - Create releases or tags only when explicitly authorized. Follow the repository's `vX.Y.Z` convention and version checks, then deploy the exact version or image digest produced by that release. Never substitute `latest`, a minor alias, or another floating tag for a pinned artifact.
+- To validate the release workflow without publishing, dispatch `release` with `dry_run: true`: it pushes no image, writes the notes without an image section, uploads them as an artifact, and creates no release. Never hand-write an image digest into release notes — the section is generated only from a published, verified multi-arch index digest.
 - Before an upgrade, confirm persistent data and configuration are backed up and identify a known-good rollback target. Respect the documented nested-Podman prerequisites and supported secret-injection paths; do not weaken containment or improvise secret handling.
 - Change only the requested ARTIFEX service. Do not restart, recreate, reconfigure, upgrade, or otherwise change PostgreSQL, host networking, or unrelated services unless explicitly authorized.
 - After installation, deployment, upgrade, or rollback, verify the running image/version or digest, `/api/health`, and `/api/ready`, and inspect relevant logs for errors. A successful command alone is not verification.

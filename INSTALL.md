@@ -55,7 +55,15 @@ docker tag "ghcr.io/sebastian93921/artifex:${VERSION}" artifex:local
 docker compose up -d --no-build
 ```
 
-The GHCR workflow publishes `linux/amd64` and `linux/arm64` images. A new tag push also updates the minor and `latest` tags; a manual workflow rerun updates only the immutable version tag.
+The GHCR workflow publishes `linux/amd64` and `linux/arm64` images. A new tag push also updates the minor and `latest` tags; a manual workflow rerun updates only the immutable version tag. Each release note carries the multi-arch index digest, so a deployment can pin the exact image instead of a tag:
+
+```bash
+docker pull "ghcr.io/sebastian93921/artifex@sha256:<index-digest>"
+docker tag "ghcr.io/sebastian93921/artifex@sha256:<index-digest>" artifex:local
+docker compose up -d --no-build
+```
+
+A manual `workflow_dispatch` with `dry_run: true` validates the release without publishing: it builds both platforms without pushing, uploads the notes without an image section as an artifact, and creates no release.
 
 If GHCR returns `unauthorized`, check that the package is public and the tag exists, or use the source build below.
 
