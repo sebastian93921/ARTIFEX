@@ -139,6 +139,14 @@ docker compose up -d          # starts the app + postgres
 # → http://localhost:8787
 ```
 
+To use the published multi-arch GHCR image instead of building locally:
+
+```bash
+docker pull ghcr.io/sebastian93921/artifex:2.3.0
+docker tag ghcr.io/sebastian93921/artifex:2.3.0 artifex:local
+docker compose up -d --no-build
+```
+
 The image bundles common tools (ripgrep/curl/vim/npm/nmap…); `./skills` and `./data` are
 bind-mounted so they persist.
 

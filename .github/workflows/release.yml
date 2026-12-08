@@ -12,16 +12,61 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref_name }}
       - name: Check release version
         run: python3 scripts/check-version.py "${{ inputs.tag_name || github.ref_name }}"
       - name: Extract current release notes
         run: python3 scripts/release-notes.py CHANGELOG.md > RELEASE_NOTES.md
+      - name: Prepare image metadata
+        id: image
+        run: |
+          version="$(cat VERSION)"
+          minor="${version%.*}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/artifex"
+          tags="${image}:${version}"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            tags="${tags},${image}:${minor},${image}:latest"
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+          echo "tags=${tags}" >> "${GITHUB_OUTPUT}"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push GHCR image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.image.outputs.tags }}
+          build-args: VERSION=${{ steps.image.outputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.image.outputs.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Add image to release notes
+        run: |
+          {
+            printf '\n## Container image\n\n'
+            printf '`ghcr.io/%s/artifex:%s`\n\n' "${GITHUB_REPOSITORY_OWNER}" "${{ steps.image.outputs.version }}"
+            printf 'Multi-arch digest: `%s`\n' "${{ steps.build.outputs.digest }}"
+          } >> RELEASE_NOTES.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag_name || github.ref_name }}
