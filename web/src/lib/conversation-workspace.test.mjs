@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   WORKSPACE_MAX_ARTIFACT_FILES,
   cleanPreviewReset,
+  conversationPreviewCookie,
   fileExtension,
   fileNameFromPath,
   fileTypeLabel,
@@ -134,4 +135,13 @@ test("cleanup resets the tree, selection and preview state", () => {
   assert.deepEqual(reset.listings, {});
   assert.deepEqual(reset.expanded, []);
   assert.equal(reset.selected, null);
+});
+
+test("preview authentication uses a short path-scoped cookie, not a URL token", () => {
+  const plain = conversationPreviewCookie("header.payload.signature", false);
+  assert.match(plain, /^artifex_token=header\.payload\.signature; Path=\/api\/conversations;/);
+  assert.match(plain, /SameSite=Strict/);
+  assert.match(plain, /Max-Age=300/);
+  assert.doesNotMatch(plain, /Secure/);
+  assert.match(conversationPreviewCookie("token", true), /; Secure$/);
 });
