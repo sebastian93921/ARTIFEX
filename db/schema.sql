@@ -1200,6 +1200,41 @@ DROP TRIGGER IF EXISTS trg_conversation_retest_delete ON conversations;
 CREATE TRIGGER trg_conversation_retest_delete BEFORE DELETE ON conversations
     FOR EACH ROW EXECUTE FUNCTION stop_deleted_conversation_retest();
 
+-- Chain analyses correlate several existing findings into one evidence-based
+-- attack chain. The result is advisory: it never changes a finding's severity
+-- or triage status, and the conversation can only queue retests of the selected
+-- findings. finding_ids holds the source finding first, then the related ones.
+CREATE TABLE IF NOT EXISTS chain_analyses (
+    id BIGSERIAL PRIMARY KEY,
+    finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    conversation_id BIGINT UNIQUE REFERENCES conversations(id) ON DELETE SET NULL,
+    finding_ids JSONB NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed','stopped')),
+    result JSONB,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_chain_analyses_history ON chain_analyses(finding_id, id DESC);
+-- One active analysis per source finding; a later run must not duplicate it.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chain_analyses_active ON chain_analyses(finding_id)
+    WHERE status IN ('pending','running');
+
+-- Conversation deletion retains the chain conclusion and releases the active
+-- analysis slot, mirroring the retest trigger above.
+CREATE OR REPLACE FUNCTION stop_deleted_chain_analysis() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE chain_analyses SET status='stopped', error='Chain analysis conversation deleted', finished_at=now()
+    WHERE conversation_id=OLD.id AND status IN ('pending','running');
+    RETURN OLD;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_conversation_chain_analysis_delete ON conversations;
+CREATE TRIGGER trg_conversation_chain_analysis_delete BEFORE DELETE ON conversations
+    FOR EACH ROW EXECUTE FUNCTION stop_deleted_chain_analysis();
+
 -- Sequential retest queues: a top-level chat thread lists finding IDs and one
 -- child retest conversation runs at a time. Queue rows exist before the retest,
 -- so the active-retest admission below still refuses a duplicate start.

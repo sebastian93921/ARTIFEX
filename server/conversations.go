@@ -605,6 +605,41 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 		}
 	}
+	// Chain analysis: the first turn executes the pending analysis and always
+	// seals it, so a stopped or failed run never stays active. Follow-up turns
+	// may explain the sealed result; the save tool refuses to overwrite it.
+	chainID := int64(0)
+	chainStatus, chainReason := "failed", locale.Text(locale.FromContext(ctx), "Chain analysis could not start")
+	if c.AgentKey == db.ChainAnalystAgentKey {
+		analysis, err := s.m.pg.ChainAnalysisForConversation(context.Background(), c.ID)
+		if err != nil {
+			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] load chain analysis: %v"), c.ID, err)
+			if err := s.m.pg.FailPendingChainAnalysisForConversation(c.ID, locale.Text(locale.FromContext(ctx), "Failed to read the chain analysis; start a new analysis")); err != nil {
+				log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] seal chain analysis: %v"), c.ID, err)
+			}
+			return
+		}
+		if analysis != nil && analysis.Status == "pending" {
+			chainID = analysis.ID
+			defer func() {
+				if ctx.Err() != nil {
+					chainStatus, chainReason = "stopped", locale.Text(locale.FromContext(ctx), "Chain analysis stopped or the service shut down")
+				}
+				s.finishChainAnalysis(chainID, chainStatus, chainReason, locale.FromContext(ctx))
+			}()
+			if ctx.Err() != nil {
+				return
+			}
+			started, err := s.m.pg.StartChainAnalysis(ctx, analysis.ID)
+			if err != nil {
+				chainReason = locale.ErrorMessage(locale.FromContext(ctx), err)
+				return
+			}
+			if !started {
+				return
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -620,6 +655,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	ca := s.resolveChatAgent(agentConversation)
 	if ca == nil {
 		finishReason = s.chatUnavailableReason(locale.FromContext(ctx))
+		chainReason = finishReason
 		return
 	}
 	pg := s.m.pg
@@ -652,12 +688,14 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	if chatErr != nil {
 		finishReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)
+		chainReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: agentKey, Kind: "text", IsError: true,
 				Summary: locale.Text(locale.FromContext(ctx), "(Error: %s)", locale.ErrorMessage(locale.FromContext(ctx), chatErr)), Detail: locale.ErrorMessage(locale.FromContext(ctx), chatErr)})
 		}
 	} else {
 		finishStatus, finishReason = "completed", ""
+		chainStatus, chainReason = "completed", ""
 	}
 	_ = pg.TouchConversation(c.ID)
 }

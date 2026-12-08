@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ChainAnalysisPanel } from "@/components/chain-analysis-panel";
 import { ChildRetestsPanel } from "@/components/child-retests-panel";
 import { WorkspacePanel } from "@/components/workspace-panel";
 import { MentionTextarea } from "@/components/mention-textarea";
@@ -857,6 +858,8 @@ function ChatView({
 
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <ChainAnalysisPanel conversationId={conv.id} />
+
       <ChildRetestsPanel conversationId={conv.id} onOpenConversation={onOpenConversation} />
 
       <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />

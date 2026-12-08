@@ -1,6 +1,9 @@
 package locale
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+)
 
 // catalog holds every localizable human message keyed by a stable message key.
 // English is authoritative: every key MUST have an En entry. An unknown key
@@ -10,10 +13,16 @@ import "fmt"
 // uses fmt verbs; pass args to T in the same order the verbs appear.
 var catalog = map[string]string{}
 
+// catalogMu guards both catalogs. Registration normally happens in init(), but
+// tests register dynamic templates while background goroutines may translate.
+var catalogMu sync.RWMutex
+
 // Register adds (or overrides) a catalog entry for a message key. Packages call
 // this from init() so their domain strings live next to the code that uses them
 // while the negotiation/formatting logic stays here. En is required.
 func Register(key, en string) {
+	catalogMu.Lock()
+	defer catalogMu.Unlock()
 	catalog[key] = en
 }
 
@@ -22,6 +31,8 @@ func Register(key, en string) {
 // English. ok reports whether any catalog entry was found; a total miss returns
 // the key itself so a missing translation is visible but never fatal.
 func Lookup(l Lang, key string) (string, bool) {
+	catalogMu.RLock()
+	defer catalogMu.RUnlock()
 	if l == Zh {
 		if zh, ok := zhCatalog[key]; ok && zh != "" {
 			return zh, true
@@ -47,6 +58,8 @@ func T(l Lang, key string, args ...any) string {
 
 // Has reports whether key exists in the catalog (any language).
 func Has(key string) bool {
+	catalogMu.RLock()
+	defer catalogMu.RUnlock()
 	_, ok := catalog[key]
 	return ok
 }

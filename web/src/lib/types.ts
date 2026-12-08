@@ -879,6 +879,51 @@ export interface ConversationRetest {
   finished_at?: string | null;
 }
 
+// ---- Chain analysis (finding details/list → linked A2A conversation) ----
+export type ChainLinkStatus = "verified" | "potential" | "blocked";
+export type ChainAnalysisStatus = "pending" | "running" | "completed" | "failed" | "stopped";
+
+// One ordered dependency: the earlier finding enables the later one when the
+// precondition holds. status says whether stored evidence establishes it.
+export interface ChainLink {
+  from_finding_id: number;
+  to_finding_id: number;
+  status: ChainLinkStatus;
+  precondition?: string;
+  evidence?: string;
+}
+
+// The analyst's advisory severity assessment. It never changes a finding.
+export interface ChainSeverityAssessment {
+  recommended?: "" | Severity;
+  rationale?: string;
+  demonstrated_impact?: string;
+}
+
+export interface ChainAnalysisResult {
+  links: ChainLink[];
+  preconditions: string[];
+  severity: ChainSeverityAssessment;
+  summary: string;
+  report_path?: string;
+}
+
+// One chain-analysis run: the selected finding snapshots, its linked
+// conversation and the stored advisory conclusion.
+export interface ChainAnalysis {
+  id: number;
+  finding_id: number;
+  conversation_id: number | null;
+  finding_ids: number[];
+  notes: string;
+  status: ChainAnalysisStatus;
+  result?: ChainAnalysisResult | null;
+  error: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
 // ---- Backend logs (/logs page) ----
 export interface LogLine {
   seq: number;

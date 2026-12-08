@@ -15,6 +15,7 @@ import {
   RotateCcwIcon,
   ShieldAlertIcon,
   Trash2Icon,
+  WaypointsIcon,
 } from "lucide-react";
 
 import { CopyButton } from "@/components/copy-button";
@@ -39,6 +40,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { canChainAnalyzeFinding } from "@/lib/chain-analysis";
 import { statusMeta } from "@/lib/status";
 import type { ActiveFindingRetest, Finding, FindingStatus, Severity } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -106,6 +108,7 @@ interface FindingsTableProps {
   onSave: (finding: Finding) => void;
   onStatusChange: (finding: Finding, next: FindingStatus) => void;
   onRetest: (finding: Finding) => void;
+  onChainAnalysis: (finding: Finding) => void;
   activeRetests: Record<string, ActiveFindingRetest>;
   onDeepen: (finding: Finding) => void;
   onDelete: (finding: Finding) => void;
@@ -129,6 +132,7 @@ export function FindingsTable({
   onSave,
   onStatusChange,
   onRetest,
+  onChainAnalysis,
   activeRetests,
   onDeepen,
   onDelete,
@@ -165,7 +169,7 @@ export function FindingsTable({
           <TableHead className="w-28">{swt("interface.m0191")}</TableHead>
           <TableHead className="w-32">{swt("interface.m0323")}</TableHead>
           <TableHead className="w-24">{swt("interface.m0291")}</TableHead>
-          <TableHead className="w-48">{swt("interface.m0228")}</TableHead>
+          <TableHead className="w-64">{swt("interface.m0228")}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -289,6 +293,11 @@ export function FindingsTable({
                       <Button size="sm" variant="ghost" onClick={() => onRetest(f)} title={swt("interface.m0331")}>
                         <RotateCcwIcon data-icon="inline-start" />
                         {swt("interface.m0332")}</Button>
+                    ) : null}
+                    {canChainAnalyzeFinding(f) ? (
+                      <Button size="sm" variant="ghost" onClick={() => onChainAnalysis(f)} title={swt("interface.m2948")}>
+                        <WaypointsIcon data-icon="inline-start" />
+                        {swt("interface.m2947")}</Button>
                     ) : null}
                     {f.finding_id && f.task_id && (
                       <Button size="sm" variant="ghost" onClick={() => onDeepen(f)}>

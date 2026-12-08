@@ -17,6 +17,7 @@ import type {
   BatchControlItem,
   Company,
   CompanyScopeRule,
+  ChainAnalysis,
   Conversation,
   ConversationRetest,
   ConversationArtifact,
@@ -56,6 +57,11 @@ const mockRetests: FindingRetest[] = [];
 const mockRetestMessages: Record<number, Activity[]> = {};
 // Sequential child retest queues keyed by parent conversation id (chat page).
 const mockConversationRetests: Record<number, ConversationRetest[]> = {};
+
+// Chain analyses started from a finding. The demo completes them shortly after
+// creation so the panel can show link statuses without a real model.
+const mockChainAnalyses: ChainAnalysis[] = [];
+let mockChainSeq = 0;
 
 // Demo workspace per conversation: the artifact card, the tree and cleanup all
 // read this one map so the mock behaves like the real confined workspace.
@@ -358,6 +364,51 @@ function advanceMockRetests() {
       summary: retest.summary,
       detail: retest.evidence,
     });
+  }
+}
+
+function mockFindingNumericId(key: string): number {
+  const index = mockFindings.findIndex((item) => item.id === key);
+  return index >= 0 ? index + 1 : 0;
+}
+
+function advanceMockChainAnalyses() {
+  for (const analysis of mockChainAnalyses) {
+    if (analysis.status !== "running" && analysis.status !== "pending") continue;
+    if (Date.now() - Date.parse(analysis.created_at) < 6000) continue;
+    const [source, ...related] = analysis.finding_ids;
+    const links: NonNullable<ChainAnalysis["result"]>["links"] = [];
+    if (related[0]) {
+      links.push({
+        from_finding_id: source,
+        to_finding_id: related[0],
+        status: "verified",
+        precondition: "admin session",
+        evidence: swt("interface.m3001"),
+      });
+    }
+    if (related[1]) {
+      links.push({
+        from_finding_id: related[0],
+        to_finding_id: related[1],
+        status: "potential",
+        precondition: swt("interface.m3003"),
+        evidence: "",
+      });
+    }
+    analysis.status = "completed";
+    analysis.result = {
+      links,
+      preconditions: related[1] ? [swt("interface.m3003")] : [],
+      severity: {
+        recommended: links.length ? "high" : "",
+        rationale: swt("interface.m3002"),
+        demonstrated_impact: links.length ? swt("interface.m3004") : "",
+      },
+      summary: swt("interface.m3002"),
+      report_path: "reports/report.html",
+    };
+    analysis.finished_at = new Date().toISOString();
   }
 }
 
@@ -1168,6 +1219,7 @@ function parseBody(body?: BodyInit | null): Record<string, unknown> {
 
 export async function mockHandle<T>(method: string, rawPath: string, body?: BodyInit | null): Promise<T> {
   advanceMockRetests();
+  advanceMockChainAnalyses();
   await delay();
   const [path, qs] = rawPath.split("?");
   const q = new URLSearchParams(qs ?? "");
@@ -2155,6 +2207,64 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       return { retest: cloneDemoFixture(retest), created: true };
     }
   }
+  if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "chain-analyses") {
+    const finding = mockFindings.find((item) => item.id === seg[2]);
+    if (!finding) throw new Error(swt("interface.m2825"));
+    const sourceID = mockFindings.indexOf(finding) + 1;
+    if (m === "GET") {
+      return { analyses: cloneDemoFixture(mockChainAnalyses.filter((item) => item.finding_id === sourceID)) };
+    }
+    if (m === "POST") {
+      const related = Array.isArray(b.finding_ids)
+        ? b.finding_ids.map(String).map(mockFindingNumericId).filter((id) => id > 0 && id !== sourceID)
+        : [];
+      const participants = mockParticipants(b.participants) ?? ["chain_analyst", "pentest"];
+      const now = new Date().toISOString();
+      const conversationID = mockConversations.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+      mockConversations.unshift({
+        id: conversationID,
+        agent_key: "chain_analyst",
+        title: `${swt("interface.m2949")}${sourceID}`,
+        participants,
+        pinned: false,
+        created_at: now,
+        updated_at: now,
+      });
+      const analysis: ChainAnalysis = {
+        id: ++mockChainSeq,
+        finding_id: sourceID,
+        conversation_id: conversationID,
+        finding_ids: [sourceID, ...related],
+        notes: String(b.notes ?? ""),
+        status: "running",
+        result: null,
+        error: "",
+        created_at: now,
+        started_at: now,
+        finished_at: null,
+      };
+      mockChainAnalyses.unshift(analysis);
+      mockRetestMessages[conversationID] = [
+        {
+          seq: 1,
+          worker: "chain_analyst",
+          ts: now,
+          kind: "user",
+          summary: swt("interface.m2947"),
+          detail: String(b.notes ?? ""),
+        },
+        {
+          seq: 2,
+          worker: "chain_analyst",
+          ts: now,
+          kind: "text",
+          summary: swt("interface.m2969"),
+          detail: swt("interface.m2969"),
+        },
+      ];
+      return { analysis: cloneDemoFixture(analysis), created: true };
+    }
+  }
   if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "deepen" && m === "POST") {
     const finding = mockFindings.find((candidate) => candidate.id === seg[2]);
     const description = String(b.description ?? "").trim();
@@ -2506,6 +2616,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const index = mockConversations.findIndex((item) => item.id === id);
     if (index >= 0) mockConversations.splice(index, 1);
     for (const retest of mockRetests) if (retest.conversation_id === id) retest.conversation_id = null;
+    for (const analysis of mockChainAnalyses) {
+      if (analysis.conversation_id !== id) continue;
+      analysis.conversation_id = null;
+      analysis.status = "stopped";
+      analysis.error = "Chain analysis conversation deleted";
+    }
     return { deleted: id };
   }
   if (path === "/conversations/delete/batch" && m === "POST") {
@@ -2518,6 +2634,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       mockConversations.splice(index, 1);
       stopMockRetest(id);
       for (const retest of mockRetests) if (retest.conversation_id === id) retest.conversation_id = null;
+    for (const analysis of mockChainAnalyses) {
+      if (analysis.conversation_id !== id) continue;
+      analysis.conversation_id = null;
+      analysis.status = "stopped";
+      analysis.error = "Chain analysis conversation deleted";
+    }
       return { id, ok: true };
     });
     return { items };
@@ -2555,6 +2677,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (seg[0] === "conversations" && seg[2] === "retests" && seg.length === 3 && m === "GET") {
     return { retests: cloneDemoFixture(seedMockConversationRetests(Number(seg[1]))) };
+  }
+  if (seg[0] === "conversations" && seg[2] === "chain-analysis" && seg.length === 3 && m === "GET") {
+    const analysis = mockChainAnalyses.find((item) => item.conversation_id === Number(seg[1])) ?? null;
+    return { analysis: analysis ? cloneDemoFixture(analysis) : null };
   }
   // Conversation workspace: one sample HTML report plus a small folder tree.
   if (seg[0] === "conversations" && seg[2] === "artifacts" && seg.length === 3 && m === "GET") {

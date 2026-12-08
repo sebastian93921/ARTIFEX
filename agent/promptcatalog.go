@@ -38,11 +38,12 @@ const ReporterDefaultPrompt = "You are the vulnerability report writer in an aut
 // source while the same string stays as the in-code render fallback.
 func BuiltinPromptSeeds() map[string]string {
 	return map[string]string{
-		"goals":     goalsDefaultTmpl,
-		"planner":   plannerDefaultTmpl,
-		"mainagent": mainAgentDefaultTmpl,
-		"worker":    workerDefaultTmpl,
-		"auto":      autoDefaultTmpl,
-		"pentest":   pentestDefaultTmpl,
+		"goals":         goalsDefaultTmpl,
+		"planner":       plannerDefaultTmpl,
+		"mainagent":     mainAgentDefaultTmpl,
+		"worker":        workerDefaultTmpl,
+		"auto":          autoDefaultTmpl,
+		"pentest":       pentestDefaultTmpl,
+		"chain_analyst": ChainAnalystDefaultPrompt,
 	}
 }

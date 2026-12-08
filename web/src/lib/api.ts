@@ -28,6 +28,7 @@ import type {
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
+  ChainAnalysis,
   CommandRecord,
   Company,
   CompanyScopeMutation,
@@ -717,6 +718,21 @@ export const api = {
       notes,
       participants: participants?.length ? participants : undefined,
     }),
+  // Chain analysis: one advisory A2A conversation over selected existing findings.
+  findingChainAnalyses: (id: string) =>
+    get<{ analyses: ChainAnalysis[] }>(`/exploration/findings/${encodeURIComponent(id)}/chain-analyses`).then((r) =>
+      arr(r.analyses),
+    ),
+  startFindingChainAnalysis: (
+    id: string,
+    body: { finding_ids: string[]; notes?: string; participants?: string[] },
+  ) =>
+    post<{ analysis: ChainAnalysis; created: boolean }>(
+      `/exploration/findings/${encodeURIComponent(id)}/chain-analyses`,
+      body,
+    ),
+  conversationChainAnalysis: (id: number) =>
+    get<{ analysis: ChainAnalysis | null }>(`/conversations/${id}/chain-analysis`).then((r) => r.analysis ?? null),
   deepenFinding: (id: string, description: string) =>
     post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
   intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),

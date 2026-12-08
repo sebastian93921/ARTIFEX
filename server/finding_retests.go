@@ -12,11 +12,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/sebastianmkk/artifex/agent"
 	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/intercept"
 	"github.com/sebastianmkk/artifex/locale"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 func (s *Server) listActiveFindingRetests(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +169,15 @@ func (s *Server) findingRetestTools(langs ...locale.Lang) []actool.CoreTool {
 					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
 				}
 				if r == nil {
+					// A chain-analysis specialist has no retest row; give it the same
+					// stored selection the analyst reads instead of failing.
+					payload, err := s.chainContextPayload(ctx, intercept.ConvIDFromContext(ctx))
+					if err != nil {
+						return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
+					}
+					if payload != nil {
+						return jsonResult(payload)
+					}
 					return actool.Errorf(locale.Text(locale.FromContext(ctx), "This conversation has no retest record; start a retest from finding details")), nil
 				}
 				var constraints []db.Constraint

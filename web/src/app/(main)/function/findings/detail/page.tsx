@@ -8,9 +8,11 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon, WaypointsIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ChainAnalysesPanel } from "@/components/chain-analyses-panel";
+import { ChainAnalysisDialog } from "@/components/chain-analysis-dialog";
 import { CopyButton } from "@/components/copy-button";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
@@ -70,6 +72,7 @@ function FindingDetailInner() {
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = React.useState("overview");
+  const [chainOpen, setChainOpen] = React.useState(false);
 
   const load = React.useCallback(() => {
     if (!id) {
@@ -180,7 +183,21 @@ function FindingDetailInner() {
                   <p className="text-sm leading-relaxed whitespace-pre-wrap">{finding.summary || swt("interface.m0361")}</p>
                 </CardContent>
               </Card>
-              <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
+              <FindingRetestPanel
+                key={id}
+                findingId={id}
+                readOnly={finding.inherited}
+                onCompleted={load}
+                extraActions={
+                  !finding.inherited ? (
+                    <Button size="sm" variant="ghost" onClick={() => setChainOpen(true)} title={swt("interface.m2948")}>
+                      <WaypointsIcon data-icon="inline-start" />
+                      {swt("interface.m2947")}
+                    </Button>
+                  ) : undefined
+                }
+              />
+              <ChainAnalysesPanel findingId={finding.finding_id ?? id} readOnly={finding.inherited} onOpenAnalysis={() => setChainOpen(true)} />
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">{swt("interface.m0362")}</CardTitle>
@@ -338,6 +355,12 @@ function FindingDetailInner() {
           <FindingLineageView findingId={finding.id} />
         </TabsContent>
       </div>
+      {chainOpen ? (
+        <ChainAnalysisDialog
+          finding={{ ...finding, finding_id: finding.finding_id ?? id }}
+          onClose={() => setChainOpen(false)}
+        />
+      ) : null}
     </Tabs>
   );
 }
