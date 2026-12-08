@@ -71,6 +71,10 @@ export function isPreviewable(kind: PreviewKind): boolean {
   return kind !== "download";
 }
 
+export function conversationPreviewCookie(token: string, secure: boolean): string {
+  return `artifex_token=${token}; Path=/api/conversations; SameSite=Strict; Max-Age=300${secure ? "; Secure" : ""}`;
+}
+
 export function fileTypeLabel(name: string): string {
   const ext = fileExtension(name);
   switch (ext) {

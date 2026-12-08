@@ -17,6 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import {
+  conversationPreviewCookie,
   fileTypeLabel,
   formatBytes,
   humanMime,
@@ -48,6 +49,13 @@ function PreviewIcon({ name }: { name: string }) {
   return <FileIcon className="size-4 shrink-0 text-muted-foreground" />;
 }
 
+function enablePreviewCookie() {
+  if (typeof window === "undefined") return;
+  const token = localStorage.getItem("artifex_token");
+  if (!token) return;
+  document.cookie = conversationPreviewCookie(token, window.location.protocol === "https:");
+}
+
 // openPreviewPage opens the sandboxed preview as a top-level page. Mock previews
 // are data: URLs, which browsers refuse to navigate to, so they become blobs.
 async function openPreviewPage(url: string) {
@@ -55,11 +63,14 @@ async function openPreviewPage(url: string) {
   if (url.startsWith("data:")) {
     const html = await fetch(url).then((r) => r.text());
     target = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  } else {
+    enablePreviewCookie();
   }
   window.open(target, "_blank", "noopener,noreferrer");
 }
 
 function previewUrl(conversationId: number, target: PreviewTarget): string {
+  enablePreviewCookie();
   if (target.artifactId != null) return api.conversationArtifactPreviewUrl(conversationId, target.artifactId);
   return api.conversationFilePreviewUrl(conversationId, target.path ?? target.name);
 }
@@ -135,7 +146,7 @@ export function FilePreviewDialog({
   const { t: swt } = useI18n();
 
   const kind = target ? targetPreviewKind(target) : "download";
-  const url = target ? previewUrl(conversationId, target) : "";
+  const url = target && open ? previewUrl(conversationId, target) : "";
   const [text, setText] = React.useState<string | null>(null);
   const [error, setError] = React.useState("");
   const [downloading, setDownloading] = React.useState(false);
