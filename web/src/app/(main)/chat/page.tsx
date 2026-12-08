@@ -15,6 +15,8 @@ import {
   MoreHorizontalIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
+  PanelRightCloseIcon,
+  PanelRightOpenIcon,
   PaperclipIcon,
   PencilIcon,
   PinIcon,
@@ -28,6 +30,7 @@ import {
 import { toast } from "sonner";
 
 import { ChildRetestsPanel } from "@/components/child-retests-panel";
+import { WorkspacePanel } from "@/components/workspace-panel";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
@@ -55,9 +58,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
@@ -104,6 +109,8 @@ const CONVERSATION_LIST_PAGE = 100;
 // rail looks the same after a reload; unknown keys are harmless (a deleted agent
 // simply never renders a group again).
 const COLLAPSED_AGENTS_KEY = "artifex.chat.collapsed-agents";
+// Whether the right-hand conversation workspace panel is docked open.
+const WORKSPACE_OPEN_KEY = "artifex.chat.workspace-open";
 
 function conversationIsPinned(conversation: Conversation): boolean {
   return conversation.pinned ?? Boolean(conversation.pinned_at);
@@ -546,6 +553,9 @@ function ChatView({
   const participants = conv.participants ?? [];
   const currentProfileId = conv.llm_profile_id ?? null;
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
+  const mobile = useIsMobile();
+  const [workspaceOpen, setWorkspaceOpen] = React.useState(() => getLocalStorageValue(WORKSPACE_OPEN_KEY) !== "0");
+  React.useEffect(() => setLocalStorageValue(WORKSPACE_OPEN_KEY, workspaceOpen ? "1" : "0"), [workspaceOpen]);
 
   async function changeProfile(id: number | null) {
     try {
@@ -823,6 +833,15 @@ function ChatView({
         )}
         {running && <LiveBadge />}
         <SideQuestionButton side={side} />
+        <Button
+          size="icon-sm"
+          variant={workspaceOpen ? "secondary" : "ghost"}
+          onClick={() => setWorkspaceOpen((open) => !open)}
+          title={workspaceOpen ? swt("interface.m2939") : swt("interface.m2937")}
+          aria-label={workspaceOpen ? swt("interface.m2939") : swt("interface.m2937")}
+        >
+          {workspaceOpen ? <PanelRightCloseIcon /> : <PanelRightOpenIcon />}
+        </Button>
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
             <span title={swt("interface.m0087")} className="tabular-nums">
@@ -836,6 +855,8 @@ function ChatView({
         </div>
       </div>
 
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ChildRetestsPanel conversationId={conv.id} onOpenConversation={onOpenConversation} />
 
       <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
@@ -857,6 +878,7 @@ function ChatView({
                 chat
                 fetchDetail={fetchDetail}
                 focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+                conversationId={conv.id}
                 showWorkerIdentity={participants.length > 1}
               />
             </>
@@ -887,6 +909,34 @@ function ChatView({
         disabled={running || sending}
         rightSlot={<TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />}
       />
+        </div>
+        {workspaceOpen && !mobile && (
+          <WorkspacePanel
+            className="w-80 shrink-0 border-l"
+            conversationId={conv.id}
+            conversationTitle={conv.title}
+            running={running}
+            activityCount={messages.length}
+            onClose={() => setWorkspaceOpen(false)}
+          />
+        )}
+      </div>
+      <Drawer open={workspaceOpen && mobile} onOpenChange={setWorkspaceOpen}>
+        <DrawerContent className="h-[85svh]">
+          <DrawerHeader className="sr-only">
+            <DrawerTitle>{swt("interface.m2921")}</DrawerTitle>
+            <DrawerDescription>{conv.title}</DrawerDescription>
+          </DrawerHeader>
+          <WorkspacePanel
+            className="h-full"
+            conversationId={conv.id}
+            conversationTitle={conv.title}
+            running={running}
+            activityCount={messages.length}
+            onClose={() => setWorkspaceOpen(false)}
+          />
+        </DrawerContent>
+      </Drawer>
     </SideQuestionWorkspace>
   );
 }

@@ -649,7 +649,73 @@ export type ActivityKind =
   | "usage" // live cumulative token usage (per model turn); not rendered
   | "llm_switch" // automatic/manual task-level LLM switch
   | "llm_failover" // task-level provider switch / chain exhaustion audit event
+  | "artifact" // a file the agent published from its conversation workspace
+  | "workspace" // workspace audit note (e.g. cleanup)
   | "intercept_request"; // user-approval request from the intercept layer
+
+// ConversationPreviewKind is how the workspace API says a file may be opened.
+export type ConversationPreviewKind = "html" | "image" | "text" | "download";
+
+// ArtifactMeta is the transcript card payload stored with kind="artifact".
+export interface ArtifactMeta {
+  artifact_id: number;
+  name: string;
+  path: string;
+  size: number;
+  mime: string;
+  title?: string;
+  preview: ConversationPreviewKind;
+}
+
+// ConversationArtifact is one published file of a chat thread.
+export interface ConversationArtifact {
+  id: number;
+  conversation_id: number;
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+  title?: string;
+  created_at: string;
+  updated_at: string;
+  preview: ConversationPreviewKind;
+  download_url: string;
+  preview_url?: string;
+}
+
+export interface ConversationWorkspaceEntry {
+  name: string;
+  path: string;
+  dir: boolean;
+  size: number;
+  mtime: number;
+  preview?: ConversationPreviewKind;
+  too_large?: boolean;
+}
+
+export interface ConversationWorkspaceStats {
+  files: number;
+  dirs: number;
+  bytes: number;
+  artifacts: number;
+  truncated?: boolean;
+}
+
+export interface ConversationWorkspaceListing {
+  path: string;
+  entries: ConversationWorkspaceEntry[];
+  truncated: boolean;
+  stats: ConversationWorkspaceStats;
+  limits: { max_files: number; max_bytes: number; max_list_entries: number };
+}
+
+export interface ConversationWorkspaceCleanResult {
+  removed_files: number;
+  removed_dirs: number;
+  removed_bytes: number;
+  errors: string[];
+  stats: ConversationWorkspaceStats;
+}
 
 // ChatAttachment path is relative to the session/task working directory, the Agent's CWD.
 export interface ChatAttachment {
@@ -673,6 +739,10 @@ export interface Activity {
   metadata?: {
     llm_transition?: LLMTransition;
     browser_shot?: BrowserShot; // page screenshot captured after a browser MCP call
+    artifact?: ArtifactMeta; // published workspace file (kind="artifact")
+    removed?: number; // workspace cleanup: files removed (kind="workspace")
+    bytes?: number;
+    errors?: string[];
   };
   source_task_id?: string;
   inherited?: boolean;
