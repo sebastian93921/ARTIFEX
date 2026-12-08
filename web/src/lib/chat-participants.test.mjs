@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  MAX_CHAT_PARTICIPANTS,
   agentMentionToken,
+  draftParticipantIssue,
   mentionKinds,
   mentionKindsWithAgents,
   mentionSearch,
   parseAgentMentions,
+  scanAgentMentions,
   selectedMentions,
 } from "./chat-mentions.ts";
 
@@ -53,4 +56,40 @@ test("participants resolve from keys and exact names only", () => {
   assert.deepEqual(parseAgentMentions("@[agent#pentester] @[agent#pentester]", registry), ["pentester"], "duplicates collapse");
   assert.deepEqual(parseAgentMentions("no mentions here", registry), []);
   assert.deepEqual(parseAgentMentions("@[agent#pentester]", []), [], "no registry, no participants");
+});
+
+const duplicatedNames = [
+  { key: "alpha", name: "Shared Name" },
+  { key: "beta", name: "Shared Name" },
+  { key: "gamma", name: "Gamma" },
+  { key: "delta", name: "Delta" },
+  { key: "epsilon", name: "Epsilon" },
+];
+
+test("ambiguous exact display names never fall back to the first agent", () => {
+  assert.deepEqual(parseAgentMentions("@[Shared Name] review", duplicatedNames), []);
+  const scan = scanAgentMentions("@[Shared Name] and @[gamma]", duplicatedNames);
+  assert.deepEqual(scan.keys, ["gamma"]);
+  assert.deepEqual(scan.ambiguous, ["Shared Name"]);
+  assert.equal(draftParticipantIssue(scan), "ambiguous", "the composer blocks creation before it happens");
+  // The explicit key form stays unambiguous even when names collide.
+  assert.deepEqual(parseAgentMentions("@[agent#alpha] @[agent#beta]", duplicatedNames), ["alpha", "beta"]);
+  assert.equal(draftParticipantIssue(scanAgentMentions("@[agent#alpha]", duplicatedNames)), null);
+  // A bare registry key still wins over a display name, as on the server.
+  assert.deepEqual(parseAgentMentions("@[gamma]", duplicatedNames), ["gamma"]);
+});
+
+test("four distinct draft mentions are rejected before a conversation is created", () => {
+  const three = scanAgentMentions("@[agent#alpha] @[agent#beta] @[agent#gamma]", duplicatedNames);
+  assert.equal(MAX_CHAT_PARTICIPANTS, 3);
+  assert.deepEqual(three.keys, ["alpha", "beta", "gamma"]);
+  assert.equal(draftParticipantIssue(three), null);
+
+  const four = scanAgentMentions("@[agent#alpha] @[agent#beta] @[agent#gamma] @[agent#delta]", duplicatedNames);
+  assert.deepEqual(four.keys, ["alpha", "beta", "gamma", "delta"]);
+  assert.equal(draftParticipantIssue(four), "too_many", "the draft is validated before createConversation");
+  // A collision is reported before the participant bound so the user fixes the name.
+  const mixed = scanAgentMentions("@[Shared Name] @[alpha] @[beta] @[gamma]", duplicatedNames);
+  assert.equal(draftParticipantIssue(mixed), "ambiguous");
+  assert.equal(draftParticipantIssue(mixed, 4), "ambiguous");
 });

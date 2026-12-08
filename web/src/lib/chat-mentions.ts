@@ -41,6 +41,13 @@ export interface AgentMentionOption {
   name: string;
 }
 
+// Mirrors server/chat_participants.go: a joint conversation holds 2–3 agents.
+export const MAX_CHAT_PARTICIPANTS = 3;
+
+// The server rejects a name shared by several agents; the composer mirrors the
+// concise message because the mention picker has no catalog entry for it.
+export const AMBIGUOUS_AGENT_MENTION_MESSAGE = "Ambiguous agent name; mention it as @[agent#key]";
+
 export function activeMention(value: string, caret: number) {
   const before = value.slice(0, caret);
   const start = before.lastIndexOf("@");
@@ -85,35 +92,77 @@ export function agentMentionToken(agent: AgentMentionOption) {
 
 const agentTokenPattern = /@\[([^\[\]\r\n]{1,120})\]/g;
 
-// matchAgentToken resolves one bracketed token against the registry: the
-// explicit agent#key form, a bare registry key, or an exact display name.
-export function matchAgentToken(inner: string, agents: readonly AgentMentionOption[]): AgentMentionOption | null {
+type AgentTokenResolution = { agent: AgentMentionOption } | { ambiguous: string } | null;
+
+// resolveAgentToken resolves one bracketed token against the registry: the
+// explicit agent#key form, a bare registry key, or an exact display name. A name
+// shared by several agents is ambiguous and never falls back to the first match.
+function resolveAgentToken(inner: string, agents: readonly AgentMentionOption[]): AgentTokenResolution {
   const trimmed = inner.trim();
   const explicit = trimmed.startsWith("agent#");
   const rest = explicit ? trimmed.slice("agent#".length).trim() : trimmed;
   const space = rest.search(/[ \t]/);
   const key = space < 0 ? rest : rest.slice(0, space);
   if (/^[a-z][a-z0-9_]*$/.test(key)) {
-    const byKey = agents.find((agent) => agent.key === key);
-    if (byKey) return byKey;
+    const byKey = agents.filter((agent) => agent.key === key);
+    if (byKey.length === 1) return { agent: byKey[0] };
+    if (byKey.length > 1) return { ambiguous: key };
   }
   if (!explicit) {
-    const byName = agents.find((agent) => agent.name === trimmed);
-    if (byName) return byName;
+    const byName = agents.filter((agent) => agent.name === trimmed);
+    if (byName.length === 1) return { agent: byName[0] };
+    if (byName.length > 1) return { ambiguous: trimmed };
   }
   return null;
+}
+
+// matchAgentToken resolves one bracketed token, returning null for unknown or
+// ambiguous text so it stays plain message content.
+export function matchAgentToken(inner: string, agents: readonly AgentMentionOption[]): AgentMentionOption | null {
+  const resolution = resolveAgentToken(inner, agents);
+  return resolution && "agent" in resolution ? resolution.agent : null;
+}
+
+export interface AgentMentionScan {
+  // Distinct resolved participant keys, in first-appearance order.
+  keys: string[];
+  // Bare display names that matched more than one agent. The composer rejects
+  // these until the user switches to the explicit agent#key form.
+  ambiguous: string[];
+}
+
+export function scanAgentMentions(value: string, agents: readonly AgentMentionOption[]): AgentMentionScan {
+  const scan: AgentMentionScan = { keys: [], ambiguous: [] };
+  if (!agents.length) return scan;
+  for (const match of value.matchAll(agentTokenPattern)) {
+    const resolution = resolveAgentToken(match[1], agents);
+    if (!resolution) continue;
+    if ("ambiguous" in resolution) {
+      if (!scan.ambiguous.includes(resolution.ambiguous)) scan.ambiguous.push(resolution.ambiguous);
+      continue;
+    }
+    if (!scan.keys.includes(resolution.agent.key)) scan.keys.push(resolution.agent.key);
+  }
+  return scan;
 }
 
 // parseAgentMentions returns the participant keys named in the message, in
 // first-appearance order, using the same rules as the server.
 export function parseAgentMentions(value: string, agents: readonly AgentMentionOption[]): string[] {
-  const keys: string[] = [];
-  if (!agents.length) return keys;
-  for (const match of value.matchAll(agentTokenPattern)) {
-    const agent = matchAgentToken(match[1], agents);
-    if (agent && !keys.includes(agent.key)) keys.push(agent.key);
-  }
-  return keys;
+  return scanAgentMentions(value, agents).keys;
+}
+
+export type DraftParticipantIssue = "ambiguous" | "too_many";
+
+// draftParticipantIssue validates a not-yet-created conversation's roster, so a
+// rejected draft never leaves an empty conversation behind.
+export function draftParticipantIssue(
+  scan: AgentMentionScan,
+  max = MAX_CHAT_PARTICIPANTS,
+): DraftParticipantIssue | null {
+  if (scan.ambiguous.length > 0) return "ambiguous";
+  if (scan.keys.length > max) return "too_many";
+  return null;
 }
 
 export function selectedMentions(value: string) {

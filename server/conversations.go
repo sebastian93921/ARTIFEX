@@ -448,6 +448,12 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		}
 		if retest == nil {
 			directKey = selection.mentioned[0]
+			// An ordinary single-agent thread that names its own primary agent is
+			// the legacy no-op mention: keep using conv-<id> so history does not
+			// fork into conv-<id>-p-<agent>.
+			if len(c.Participants) < minChatParticipants && directKey == c.AgentKey {
+				directKey = ""
+			}
 		}
 	}
 	if agentText == "" && len(req.Attachments) == 0 {
@@ -461,21 +467,29 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// Same resolution as the background runner: honour the agent binding / this
 	// conversation's chosen profile before falling back to the global config, so a
 	// conversation that picked a valid LLM is not rejected just because no global
-	// config is active.
-	if s.resolveChatAgent(c) == nil {
-		writeErr(w, 503, s.chatUnavailableReason(locale.FromRequest(r)))
+	// config is active. A direct mention preflights the SELECTED agent, not the
+	// primary, and leaves a visible error when that agent cannot run.
+	preflight := c
+	if directKey != "" {
+		preflight = &db.Conversation{AgentKey: directKey, LLMProfileID: c.LLMProfileID}
+	}
+	if s.resolveChatAgent(preflight) == nil {
+		reason := s.chatUnavailableReason(locale.FromRequest(r))
+		if directKey != "" {
+			message := fmt.Sprintf("Selected agent %s: %s", directKey, reason)
+			_, _ = pg.AppendConvActivity(c.ID, db.Activity{
+				Worker: directKey, Kind: "text", IsError: true, Summary: message, Detail: message,
+			})
+		}
+		writeErr(w, 503, reason)
 		return
 	}
 
 	busyKey := s.convBusyKey(c.ID)
-	s.chatMu.Lock()
-	if s.chatBusy[busyKey] {
-		s.chatMu.Unlock()
+	if !s.admitConversationRun(busyKey) {
 		writeErr(w, 409, locale.Text(responseLanguage(w), "This conversation is processing the previous message; please wait"))
 		return
 	}
-	s.chatBusy[busyKey] = true
-	s.chatMu.Unlock()
 	if participantsChanged {
 		if err := pg.UpdateConversationParticipants(c.ID, participants); err != nil {
 			s.chatMu.Lock()
@@ -650,12 +664,26 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		agentKey = directKey
 		agentConversation = &db.Conversation{AgentKey: directKey, LLMProfileID: c.LLMProfileID}
 		sessionID = multiAgentSessionID(c.ID, directKey)
+		// A thread that already owns the legacy conv-<id> transcript keeps that
+		// history when its primary agent is mentioned directly after expansion;
+		// only a new joint thread (or another participant) gets its own session.
+		if directKey == c.AgentKey && s.legacySessionTranscript(c.ID) {
+			sessionID = s.convBusyKey(c.ID)
+		}
 	}
 	// precedence: the selected agent's own binding → this conversation's pin → global.
 	ca := s.resolveChatAgent(agentConversation)
 	if ca == nil {
 		finishReason = s.chatUnavailableReason(locale.FromContext(ctx))
 		chainReason = finishReason
+		// A direct mention that cannot resolve at run time is reported as that
+		// agent's failure, not silently dropped.
+		if directKey := directAgentKeyFromContext(ctx); directKey != "" {
+			message := fmt.Sprintf("Selected agent %s: %s", directKey, finishReason)
+			_, _ = s.m.pg.AppendConvActivity(c.ID, db.Activity{
+				Worker: directKey, Kind: "text", IsError: true, Summary: message, Detail: message,
+			})
+		}
 		return
 	}
 	pg := s.m.pg
@@ -666,9 +694,17 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		webSearch = a.WebSearch
 	}
 	// Every participant of this conversation writes into one shared workspace so
-	// artifacts stay in a single, confined directory the UI can browse.
+	// artifacts stay in a single, confined directory the UI can browse. Open it
+	// through the pinned root first so a symlinked root cannot redirect the run.
+	ws, wsErr := s.openConversationWorkspace(c.ID, true)
+	if wsErr != nil {
+		finishReason = fmt.Sprintf("Conversation workspace is unavailable: %v", wsErr)
+		_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: agentKey, Kind: "text", IsError: true,
+			Summary: finishReason, Detail: finishReason})
+		return
+	}
+	ws.Close()
 	ctx = agent.WithWorkspaceRoot(ctx, s.conversationWorkspaceDir(c.ID))
-	_ = os.MkdirAll(s.conversationWorkspaceDir(c.ID), 0o755)
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
 			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] append activity failed: %v"), c.ID, err)
@@ -948,9 +984,10 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		log.Printf(locale.Text(locale.Resolve(item.language), "[trigger] append msg failed: %v"), err)
 	}
 	busyKey := s.convBusyKey(c.ID)
-	s.chatMu.Lock()
-	s.chatBusy[busyKey] = true
-	s.chatMu.Unlock()
+	if !s.admitConversationRun(busyKey) {
+		log.Printf("[trigger] conversation %d was busy or cleaning; run skipped", c.ID)
+		return
+	}
 	s.runConversationSync(c, msg, busyKey, locale.Resolve(item.language))
 }
 

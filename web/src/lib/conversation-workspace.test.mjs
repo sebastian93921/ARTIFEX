@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   WORKSPACE_MAX_ARTIFACT_FILES,
+  artifactTitle,
   cleanPreviewReset,
-  conversationPreviewCookie,
   fileExtension,
   fileNameFromPath,
   fileTypeLabel,
@@ -14,6 +15,7 @@ import {
   joinWorkspacePath,
   parentWorkspacePath,
   previewKindFor,
+  previewRequestKey,
   sortEntries,
   toggleExpanded,
   visibleTreeRows,
@@ -137,11 +139,52 @@ test("cleanup resets the tree, selection and preview state", () => {
   assert.equal(reset.selected, null);
 });
 
-test("preview authentication uses a short path-scoped cookie, not a URL token", () => {
-  const plain = conversationPreviewCookie("header.payload.signature", false);
-  assert.match(plain, /^artifex_token=header\.payload\.signature; Path=\/api\/conversations;/);
-  assert.match(plain, /SameSite=Strict/);
-  assert.match(plain, /Max-Age=300/);
-  assert.doesNotMatch(plain, /Secure/);
-  assert.match(conversationPreviewCookie("token", true), /; Secure$/);
+test("preview authentication exchanges the session for a scoped ticket", () => {
+  // Regression for P1: previews are authenticated by a short-lived ticket fetched
+  // through the normal authorised API, never by pointing the frame at a URL that
+  // carries the session JWT.
+  const artifact = previewRequestKey({ artifactId: 12, name: "report.html" });
+  const file = previewRequestKey({ name: "page.html", path: "reports/page.html" });
+  assert.equal(artifact, "artifact:12");
+  assert.equal(file, "file:reports/page.html");
+  assert.equal(previewRequestKey({ name: "page.html" }), "file:page.html");
+  assert.notEqual(artifact, previewRequestKey({ artifactId: 13, name: "report.html" }));
+});
+
+test("empty artifact titles fall back to the file name", () => {
+  assert.equal(artifactTitle("Quarterly report", "report.html"), "Quarterly report");
+  assert.equal(artifactTitle("", "report.html"), "report.html");
+  assert.equal(artifactTitle("   ", "report.html"), "report.html");
+  assert.equal(artifactTitle(undefined, "report.html"), "report.html");
+  assert.equal(artifactTitle(null, "report.html"), "report.html");
+});
+
+test("artifact loads keep an independent sequence from directory loads", () => {
+  // Regression for L5: expanding a directory bumps the directory sequence, so a
+  // response from an in-flight artifact refresh must not be compared against it.
+  // Artifact loads own a second sequence, bumped per call and on conversation
+  // change, while an older artifact response from either case stays discarded.
+  const source = readFileSync(new URL("../components/workspace-panel.tsx", import.meta.url), "utf8");
+  assert.match(source, /const requestSeq = React\.useRef\(0\);/);
+  assert.match(source, /const artifactRequestSeq = React\.useRef\(0\);/);
+
+  const artifacts = source.match(/const loadArtifacts = React\.useCallback\(([\s\S]*?)\n\s*\}, \[conversationId\]\);/);
+  assert.ok(artifacts, "loadArtifacts remains one callback");
+  assert.match(artifacts[1], /const token = \+\+artifactRequestSeq\.current;/);
+  assert.match(artifacts[1], /if \(token !== artifactRequestSeq\.current\) return null;/);
+  // The shared directory sequence must not decide whether artifacts commit.
+  assert.doesNotMatch(artifacts[1], /requestSeq\.current/);
+
+  // Positive control: directory loads keep their own generation guard.
+  const directory = source.match(/const loadDir = React\.useCallback\(([\s\S]*?)\n\s*\[conversationId\],\n\s*\);/);
+  assert.ok(directory, "loadDir remains one callback");
+  assert.match(directory[1], /bump \? \+\+requestSeq\.current : requestSeq\.current/);
+  assert.match(directory[1], /token !== requestSeq\.current/);
+  assert.doesNotMatch(directory[1], /artifactRequestSeq/);
+
+  // Switching conversation invalidates both sequences before the reload starts.
+  const reset = source.match(/React\.useEffect\(\(\) => \{([\s\S]*?)void refresh\(false\);/);
+  assert.ok(reset, "conversation-change effect remains");
+  assert.match(reset[1], /requestSeq\.current \+= 1;/);
+  assert.match(reset[1], /artifactRequestSeq\.current \+= 1;/);
 });

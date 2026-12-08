@@ -71,8 +71,30 @@ export function isPreviewable(kind: PreviewKind): boolean {
   return kind !== "download";
 }
 
-export function conversationPreviewCookie(token: string, secure: boolean): string {
-  return `artifex_token=${token}; Path=/api/conversations; SameSite=Strict; Max-Age=300${secure ? "; Secure" : ""}`;
+// artifactTitle never renders a blank card: an empty or whitespace-only published
+// title falls back to the file name.
+export function artifactTitle(title: string | null | undefined, name: string): string {
+  const trimmed = (title ?? "").trim();
+  return trimmed || name;
+}
+
+// previewRequestKey is the stable identity of a preview target. The dialog keys
+// ticket acquisition on it so a late response for a previous target can never
+// replace the file the user is looking at now.
+export function previewRequestKey(target: { artifactId?: number; path?: string; name: string }): string {
+  if (target.artifactId != null) return `artifact:${target.artifactId}`;
+  return `file:${target.path ?? target.name}`;
+}
+
+export type PreviewWindowOpener = (url: string, target: string, features: string) => unknown;
+
+// openPreviewTicket awaits the short-lived preview ticket, then opens the file
+// as a new top-level page without handing the opener to that page. A ticket
+// failure rejects, so the caller can surface it instead of a dead link.
+export async function openPreviewTicket(loadUrl: () => Promise<string>, opener?: PreviewWindowOpener): Promise<void> {
+  const url = await loadUrl();
+  const open = opener ?? ((u: string, t: string, f: string) => window.open(u, t, f));
+  open(url, "_blank", "noopener,noreferrer");
 }
 
 export function fileTypeLabel(name: string): string {

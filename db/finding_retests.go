@@ -75,29 +75,45 @@ func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 // and persists the first message. A finding row lock deduplicates simultaneous
 // clicks across clients; an existing active run is returned without dispatching.
 func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes string) (*FindingRetest, *Conversation, bool, error) {
-	return d.createFindingRetest(ctx, findingID, notes, nil, nil)
+	return d.createFindingRetest(ctx, findingID, notes, nil, nil, nil)
 }
 
 // CreateFindingRetestWithParticipants is CreateFindingRetest for a joint retest:
 // participants carries the agents taking part, retester first, so the joint
 // conversation reuses the same retest lifecycle as the single-agent run.
 func (d *DB) CreateFindingRetestWithParticipants(ctx context.Context, findingID int64, notes string, participants []string) (*FindingRetest, *Conversation, bool, error) {
-	return d.createFindingRetest(ctx, findingID, notes, participants, nil)
+	return d.createFindingRetest(ctx, findingID, notes, participants, nil, nil)
 }
 
-// CreateQueuedFindingRetest starts one child retest for a parent chat's queue.
-// Admission is the same active-retest check as a manual start, so a finding
-// already being retested is returned with created=false instead of running twice.
-func (d *DB) CreateQueuedFindingRetest(ctx context.Context, findingID int64, notes string, parentConversationID int64) (*FindingRetest, *Conversation, bool, error) {
-	return d.createFindingRetest(ctx, findingID, notes, nil, &parentConversationID)
+// ErrQueuedRetestStopped reports a queue item that stopped or vanished between
+// the claim and child creation. Internal sentinel: the server seals the item
+// with its own localized reason, so this text is never shown to a user.
+var ErrQueuedRetestStopped = errors.New("queued retest stopped before it started")
+
+// CreateQueuedFindingRetest starts one child retest for a claimed queue item.
+// Creation takes the parent row, then the finding, then the queue row: that
+// order matches enqueue (parent first) and finding deletion (finding, then its
+// cascading queue row), so neither pair can deadlock. The queue row is
+// re-checked under the same transaction, so a stop that won after the claim
+// refuses creation instead of leaving an orphan child.
+func (d *DB) CreateQueuedFindingRetest(ctx context.Context, queueID, findingID int64, notes string, parentConversationID int64) (*FindingRetest, *Conversation, bool, error) {
+	return d.createFindingRetest(ctx, findingID, notes, nil, &parentConversationID, &queueID)
 }
 
-func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes string, participants []string, parentConversationID *int64) (*FindingRetest, *Conversation, bool, error) {
+func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes string, participants []string, parentConversationID, queueID *int64) (*FindingRetest, *Conversation, bool, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	defer tx.Rollback()
+	// Lock order is parent → finding → queue item: enqueue takes the parent
+	// first; deletion takes the finding then cascades the queue row.
+	if parentConversationID != nil {
+		var parentID int64
+		if err = tx.QueryRowContext(ctx, `SELECT id FROM conversations WHERE id=$1 FOR UPDATE`, *parentConversationID).Scan(&parentID); err != nil {
+			return nil, nil, false, err
+		}
+	}
 	var title string
 	var snapshot []byte
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(f.name,''), NULLIF(f.vulnclass,''), $2),
@@ -105,8 +121,22 @@ func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes str
 	 'assets', COALESCE((SELECT jsonb_agg(to_jsonb(a)) FROM assets a WHERE f.asset_ids @> to_jsonb(ARRAY[a.id])), '[]'::jsonb),
 	 'constraints', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM task_constraints c JOIN tasks t ON t.exploration_id=c.exploration_id WHERE t.id=f.task_id), '[]'::jsonb))
 	FROM findings f WHERE f.id=$1 FOR UPDATE OF f`, findingID, locale.Text(locale.FromContext(ctx), "Uncategorized")).Scan(&title, &snapshot)
+	if errors.Is(err, sql.ErrNoRows) && queueID != nil {
+		// The queued item vanished with its cascaded finding.
+		return nil, nil, false, ErrQueuedRetestStopped
+	}
 	if err != nil {
 		return nil, nil, false, err
+	}
+	if queueID != nil {
+		var status string
+		err = tx.QueryRowContext(ctx, `SELECT status FROM conversation_retest_queue WHERE id=$1 AND parent_conversation_id=$2 FOR UPDATE`, *queueID, *parentConversationID).Scan(&status)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && status != "running") {
+			return nil, nil, false, ErrQueuedRetestStopped
+		}
+		if err != nil {
+			return nil, nil, false, err
+		}
 	}
 	r, err := scanRetest(tx.QueryRowContext(ctx, `SELECT `+retestCols+` FROM finding_retests WHERE finding_id=$1 AND status IN ('pending','running')`, findingID))
 	if err != nil {

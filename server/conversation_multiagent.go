@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +24,17 @@ func multiAgentSessionID(convID int64, agentKey string) string {
 	return "conv-" + strconv.FormatInt(convID, 10) + "-p-" + agentKey
 }
 
+// legacySessionTranscript reports whether the conversation already has a
+// single-agent transcript. Expansion resumes that history for the primary
+// participant instead of starting a fresh per-participant session.
+func (s *Server) legacySessionTranscript(convID int64) bool {
+	if s.m == nil || s.m.dir == "" || convID <= 0 {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(s.m.dir, "transcripts", s.convBusyKey(convID)+".jsonl"))
+	return err == nil && info.Mode().IsRegular()
+}
+
 // runMultiAgentTurn coordinates one user turn for a joint conversation. It
 // returns an error only when the whole turn produced nothing usable, so a turn
 // where one participant failed still completes with the others' evidence.
@@ -30,6 +43,14 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 	participants, err := s.loadChatParticipants(c, lang)
 	if err != nil {
 		return err
+	}
+	primary := participants[0]
+	resumeLegacy := s.legacySessionTranscript(c.ID)
+	sessionFor := func(a *db.Agent) string {
+		if resumeLegacy && a.Key == primary.Key {
+			return s.convBusyKey(c.ID)
+		}
+		return multiAgentSessionID(c.ID, a.Key)
 	}
 
 	// Total wall-clock bound: the sum of the participants' own run budgets, and
@@ -43,8 +64,8 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		deadline = time.Now().Add(total)
 	}
 
-	run := func(a *db.Agent, prompt string) (string, error) {
-		if err := ctx.Err(); err != nil {
+	run := func(runCtx context.Context, a *db.Agent, prompt string) (string, error) {
+		if err := runCtx.Err(); err != nil {
 			return "", err
 		}
 		// The participant's own binding wins, then the conversation's profile,
@@ -64,14 +85,14 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 				budget = remaining
 			}
 		}
-		return ca.Chat(ctx, a.Key, multiAgentSessionID(c.ID, a.Key), prompt, a.MaxTurns, budget, a.WebSearch, emit)
+		return ca.Chat(runCtx, a.Key, sessionFor(a), prompt, a.MaxTurns, budget, a.WebSearch, emit)
 	}
 
 	// Phase 1 — evidence pass, in participant order.
 	evidence := make(map[string]string, len(participants))
 	var lastErr error
 	for _, a := range participants {
-		text, err := run(a, evidencePrompt(lang, a, participants, msg))
+		text, err := run(ctx, a, evidencePrompt(lang, a, participants, msg))
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -95,7 +116,7 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		if _, ok := evidence[a.Key]; !ok {
 			continue // already reported; the remaining agents still get to review
 		}
-		text, err := run(a, reviewPrompt(lang, a, participants, evidence, msg))
+		text, err := run(ctx, a, reviewPrompt(lang, a, participants, evidence, msg))
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -118,7 +139,13 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 			}
 		}
 	}
-	if _, err := run(adjudicator, adjudicationPrompt(lang, adjudicator, participants, evidence, reviews, msg)); err != nil {
+	adjudicationCtx := ctx
+	if adjudicator.Key == db.FindingRetestAgentKey {
+		// Mark the retester's adjudication phase: the only joint phase allowed to
+		// save a retest verdict.
+		adjudicationCtx = withRetestAdjudication(ctx, c.ID, adjudicator.Key)
+	}
+	if _, err := run(adjudicationCtx, adjudicator, adjudicationPrompt(lang, adjudicator, participants, evidence, reviews, msg)); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
