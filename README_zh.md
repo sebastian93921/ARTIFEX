@@ -275,28 +275,8 @@ server {
 
 ### 本地運行與測試
 
-需要與 `go.mod` 匹配的 Go、Node.js/npm，以及在 `config.json` 或 `ARTIFEX_PG_DSN` 中配置的 PostgreSQL。先在倉庫根目錄安裝一次前端依賴：
-
-```bash
-cd web && npm ci && cd ..
-```
-
-接著在兩個獨立終端中分別啓動後端與前端，二者都從倉庫根目錄開始。
-
-**終端 1 — 後端。** API 在 `:8787`，流量代理在 `127.0.0.1:8788`（不帶 `-tags embedui` 則不內嵌前端）：
-
-```bash
-go run ./cmd/artifex -addr :8787 -proxy 127.0.0.1:8788
-```
-
-**終端 2 — 前端。** 熱更新的 Next.js 開發伺服器在 `http://localhost:3000`（`next dev` 的默認埠），`/api` 反向代理到 `AUTOPENTEST_API` 指定的後端（默認 `http://localhost:8787`）：
-
-```bash
-cd web && npm run dev
-```
-
-- 測試：`go test ./...`（需要 disposable PostgreSQL 資料庫，recipe 見 [AGENTS.md](AGENTS.md)）
-- Mock 預覽（無後端）：`cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
+有關依賴準備、後端與前端的雙終端啟動流程、測試及 Mock 預覽，請參閱
+[DEVELOPMENT.md](DEVELOPMENT.md)。
 
 ---
 

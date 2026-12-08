@@ -1,6 +1,6 @@
 # ARTIFEX installation and deployment
 
-This guide covers Docker-based installation, upgrades, rollback, and the release workflow. For local development without Docker, see [Local development](#local-development).
+This guide covers Docker-based installation, upgrades, rollback, and the release workflow. For local development without Docker, see [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Choose an installation path
 
@@ -9,7 +9,7 @@ This guide covers Docker-based installation, upgrades, rollback, and the release
 | GHCR image | Normal installation or deploying a published version without compiling |
 | Source Docker build | Testing source changes or a commit without a published image |
 | `./install.sh` | Interactive first-time Docker or local-binary installation |
-| Local development | Backend and hot-reloading frontend from a source checkout without Docker |
+| `DEVELOPMENT.md` | Backend and hot-reloading frontend from a source checkout without Docker |
 
 For controlled deployments, use an exact version such as `2.3.0` or an image digest. Do not use `latest` as the deployment input.
 
@@ -100,29 +100,7 @@ Choose the Docker installation or local-binary installation. The Docker path als
 
 ## Local development
 
-Prerequisites: Go matching `go.mod`, Node.js/npm, and PostgreSQL configured in `config.json` or `ARTIFEX_PG_DSN`. Do not run `start.sh` here; development runs the Go program directly so backend changes rebuild on restart.
-
-Install the frontend dependencies once from the repository root:
-
-```bash
-cd web && npm ci && cd ..
-```
-
-Run the backend and the frontend in two separate terminals, both started from the repository root.
-
-**Terminal 1 — backend.** API on `:8787`, traffic-recording proxy on `127.0.0.1:8788`:
-
-```bash
-go run ./cmd/artifex -addr :8787 -proxy 127.0.0.1:8788
-```
-
-**Terminal 2 — frontend.** Hot-reloading Next.js dev server on `http://localhost:3000` (`next dev`'s default port), with `/api` reverse-proxied to the backend at `AUTOPENTEST_API` (default `http://localhost:8787`):
-
-```bash
-cd web && npm run dev
-```
-
-Without `-tags embedui` the backend does not embed a frontend build, so the dev server in terminal 2 is the UI you open at `http://localhost:3000`. Stop each process with Ctrl-C in its own terminal; PostgreSQL keeps running independently.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for prerequisites, the two-terminal backend/frontend workflow, tests, and mock preview.
 
 ## Verify the installation
 
