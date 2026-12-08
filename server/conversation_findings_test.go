@@ -21,7 +21,7 @@ func TestConversationSearchFindingsAcrossTasks(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = s.m.pg.Exec(`DELETE FROM findings WHERE worker=$1`, worker)
 		_, _ = s.m.pg.Exec(`DELETE FROM tools WHERE key='search_findings'`)
-		_, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key='conversation_finding_tools_bindings_v1'`)
+		_, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key IN ('conversation_finding_tools_bindings_v1','conversation_finding_tools_bindings_v2')`)
 	})
 	criticalID, err := s.m.pg.AddFinding(0, 0, class, "critical fixture", "critical", "critical summary", "critical proof", worker, nil)
 	if err != nil {
@@ -73,21 +73,74 @@ func TestConversationSearchFindingsAcrossTasks(t *testing.T) {
 	}
 }
 
+// Existing installations already recorded the v1 migration when search_findings
+// was bound to auto/pentest/retester only. The reporter repair must not be
+// skipped just because the legacy flag says the migration already ran.
+func TestSeedConversationFindingToolsRepairsLegacyV1Binding(t *testing.T) {
+	s, _ := newRetestServer(t)
+	const (
+		legacy  = "conversation_finding_tools_bindings_v1"
+		current = "conversation_finding_tools_bindings_v2"
+	)
+	reset := func() {
+		_, _ = s.m.pg.Exec(`DELETE FROM tools WHERE key='search_findings'`)
+		_, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key IN ($1,$2)`, legacy, current)
+	}
+	reset()
+	t.Cleanup(reset)
+
+	s.seedConversationFindingTools()
+	if err := s.m.pg.RemoveAgentFromTool("reporter", "search_findings"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.SetSetting(legacy, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, current); err != nil {
+		t.Fatal(err)
+	}
+	// A user-added binding must survive the repair migration.
+	if err := s.m.pg.AddAgentToToolBinding("custom-agent", []string{"search_findings"}); err != nil {
+		t.Fatal(err)
+	}
+
+	s.seedConversationFindingTools()
+	tool, err := s.m.pg.GetTool("search_findings")
+	if err != nil || tool == nil {
+		t.Fatalf("tool=%+v err=%v", tool, err)
+	}
+	counts := map[string]int{}
+	for _, agent := range tool.Agents {
+		counts[agent]++
+	}
+	for _, key := range []string{"auto", "pentest", "retester", "reporter", "custom-agent"} {
+		if counts[key] != 1 {
+			t.Fatalf("%s bound %d times after legacy v1 migration: %v", key, counts[key], tool.Agents)
+		}
+	}
+	if v, ok, err := s.m.pg.GetSetting(current); err != nil || !ok || v != "true" {
+		t.Fatalf("v2 migration not recorded: value=%q ok=%v err=%v", v, ok, err)
+	}
+}
+
 func TestSeedConversationFindingToolsBindsChatAgents(t *testing.T) {
 	s, _ := newRetestServer(t)
 	s.seedConversationFindingTools()
 	t.Cleanup(func() {
 		_, _ = s.m.pg.Exec(`DELETE FROM tools WHERE key='search_findings'`)
-		_, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key='conversation_finding_tools_bindings_v1'`)
+		_, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key IN ('conversation_finding_tools_bindings_v1','conversation_finding_tools_bindings_v2')`)
 	})
 	tool, err := s.m.pg.GetTool("search_findings")
 	if err != nil || tool == nil || !tool.Enabled {
 		t.Fatalf("tool=%+v err=%v", tool, err)
 	}
-	for _, key := range []string{"auto", "pentest", "retester"} {
+	for _, key := range []string{"auto", "pentest", "retester", "reporter"} {
 		if !slices.Contains(tool.Agents, key) {
 			t.Fatalf("%s not bound: %v", key, tool.Agents)
 		}
+	}
+	if v, ok, err := s.m.pg.GetSetting("conversation_finding_tools_bindings_v2"); err != nil || !ok || v != "true" {
+		t.Fatalf("migration not recorded: value=%q ok=%v err=%v", v, ok, err)
 	}
 }
 
@@ -130,9 +183,9 @@ func TestSeedConversationFindingToolsSetsFlagOnlyAfterEveryBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const flag = "conversation_finding_tools_bindings_v1"
+	const flag = "conversation_finding_tools_bindings_v2"
 	reset := func() {
-		_, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, flag)
+		_, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key IN ('conversation_finding_tools_bindings_v1','conversation_finding_tools_bindings_v2')`)
 		_, _ = s.m.pg.Exec(`DELETE FROM tools WHERE key='search_findings'`)
 	}
 	reset()
@@ -202,7 +255,7 @@ func TestSeedConversationFindingToolsSetsFlagOnlyAfterEveryBind(t *testing.T) {
 	if err != nil || tool == nil {
 		t.Fatalf("tool=%+v err=%v", tool, err)
 	}
-	for _, key := range []string{"auto", "pentest", "retester"} {
+	for _, key := range []string{"auto", "pentest", "retester", "reporter"} {
 		if !slices.Contains(tool.Agents, key) {
 			t.Fatalf("%s not bound after retry: %v", key, tool.Agents)
 		}

@@ -125,7 +125,7 @@ func (s *Server) conversationFindingTools(langs ...locale.Lang) []actool.CoreToo
 // seedConversationFindingTools registers the cross-task read tool and repairs
 // default chat bindings once on existing installations.
 func (s *Server) seedConversationFindingTools() {
-	bindings, _ := json.Marshal([]string{"auto", "pentest", "retester"})
+	bindings, _ := json.Marshal([]string{"auto", "pentest", "retester", "reporter"})
 	for _, t := range s.conversationFindingTools() {
 		schema, _ := json.Marshal(t.InputSchema())
 		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
@@ -133,11 +133,13 @@ func (s *Server) seedConversationFindingTools() {
 			return
 		}
 	}
-	const flag = "conversation_finding_tools_bindings_v1"
+	// v1 recorded the three chat agents only, so it must not gate the reporter
+	// repair; v2 owns the full default binding set from now on.
+	const flag = "conversation_finding_tools_bindings_v2"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	for _, agentKey := range []string{"auto", "pentest", "retester"} {
+	for _, agentKey := range []string{"auto", "pentest", "retester", "reporter"} {
 		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"search_findings"}); err != nil {
 			// Only record success once every binding landed; otherwise the next
 			// startup must retry the partial migration.
