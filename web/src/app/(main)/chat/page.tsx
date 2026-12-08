@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ChildRetestsPanel } from "@/components/child-retests-panel";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
@@ -510,6 +511,7 @@ function ChatView({
   initial,
   onTitleMaybeChanged,
   onConvUpdated,
+  onOpenConversation,
 }: {
   conv: Conversation;
   agents: Agent[];
@@ -519,6 +521,8 @@ function ChatView({
   initial?: { input?: string; attachments?: ChatAttachment[] };
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
+  // Open a linked conversation (a queued child retest) without reloading the page.
+  onOpenConversation: (id: number) => void;
 }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
@@ -831,6 +835,8 @@ function ChatView({
           )}
         </div>
       </div>
+
+      <ChildRetestsPanel conversationId={conv.id} onOpenConversation={onOpenConversation} />
 
       <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
 
@@ -1623,6 +1629,7 @@ export default function ChatPage() {
               initial={pendingByConv[selected.id]}
               onTitleMaybeChanged={reloadConvs}
               onConvUpdated={reloadConvs}
+              onOpenConversation={selectConversation}
             />
           ) : sourceRequested ? (
             <div role="status" className="p-6 text-sm text-muted-foreground">

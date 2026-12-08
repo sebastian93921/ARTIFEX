@@ -103,6 +103,11 @@ type Server struct {
 	profMu         sync.Mutex
 	profChatAgents map[int64]*agent.ChatAgent // per-profile ChatAgent cache (chat page)
 
+	// retestQueueMu guards retestQueuePumps: at most one sequential drain loop per
+	// parent conversation. The database queue is the durable source of truth.
+	retestQueueMu    sync.Mutex
+	retestQueuePumps map[int64]bool
+
 	// provByProfile caches ONE provider per LLM profile id so every agent bound or
 	// pinned to the same profile shares a single provider instance — hence one rate
 	// limiter. applyLLM also resolves the persisted global-active profile through this
@@ -169,7 +174,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
+		retestQueuePumps: map[int64]bool{},
+		taskAgents:       map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
 	s.initSideQuestions()
 	// Foothold registry: store, policy, prompt brief, auto-approval hook,
 	// heartbeat sweeper and terminal-task cleanup. Inert until the switch is on.
@@ -247,6 +253,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
+		s.seedFindingRetestQueueTools() // Sequential child retests queued from a chat (opt-in per agent binding).
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()     // Detect and store the Python interpreter for custom scripts at startup, only when empty.
 		go newScheduler(s).Run(s.ctx) // P3 timer/finding/goal-event trigger scheduling for custom agents only.
@@ -913,6 +920,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
+	mux.HandleFunc("GET /api/conversations/{id}/retests", s.listConversationRetests)
+	mux.HandleFunc("POST /api/conversations/{id}/retests/stop", s.stopConversationRetests)
 	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
 
 	mux.HandleFunc("GET /api/agents", s.pgListAgents)

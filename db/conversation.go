@@ -59,9 +59,12 @@ type Conversation struct {
 	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
 	// Participants holds the agent keys of an opt-in joint conversation, in
 	// discussion order. Empty means the ordinary single-agent thread.
-	Participants []string  `json:"participants,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	Participants []string `json:"participants,omitempty"`
+	// ParentConversationID links a queued child retest thread to the chat that
+	// requested it, so the main conversation can navigate to the child.
+	ParentConversationID *int64    `json:"parent_conversation_id,omitempty"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -70,19 +73,23 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, participants, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, participants, parent_conversation_id, created_at, updated_at`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
 	var participants []byte
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &participants, &c.CreatedAt, &c.UpdatedAt)
+	var parentID sql.NullInt64
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &participants, &parentID, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return c, err
 	}
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
+	}
+	if parentID.Valid {
+		c.ParentConversationID = &parentID.Int64
 	}
 	if len(participants) > 0 {
 		if err := json.Unmarshal(participants, &c.Participants); err != nil {

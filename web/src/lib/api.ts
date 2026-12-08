@@ -33,6 +33,7 @@ import type {
   CompanyScopeMutation,
   CompanyScopeRule,
   Conversation,
+  ConversationRetest,
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageGraphData,
@@ -1050,6 +1051,11 @@ export const api = {
   sendConversationMessage: (id: number, message: string, attachments?: ChatAttachment[]) =>
     post<{ status: string }>(`/conversations/${id}/messages`, { message, attachments }),
   stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
+  // Sequential child retest queue of a chat conversation (main chat → children).
+  conversationRetests: (id: number) =>
+    get<{ retests: ConversationRetest[] }>(`/conversations/${id}/retests`).then((r) => arr(r.retests)),
+  stopConversationRetests: (id: number) =>
+    post<{ stopped: number; running: number }>(`/conversations/${id}/retests/stop`, {}),
   saveAgentPrompt: (key: string, template: string, note = "") =>
     put<{ version: number }>(`/agents/${key}/prompt`, { template, note }),
   resetAgentPrompt: (key: string) => post<{ version: number }>(`/agents/${key}/prompt/reset`, {}),

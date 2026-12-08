@@ -777,8 +777,36 @@ export interface Conversation {
   pinned_at?: string | null;
   // Joint threads only: participant agent keys in discussion order, primary first.
   participants?: string[];
+  // Queued child retest threads only: the chat conversation that requested them.
+  parent_conversation_id?: number;
   created_at: string;
   updated_at: string;
+}
+
+// One entry of a conversation's sequential retest queue. Status is the queue's
+// scheduling state; verdict/summary/evidence come from the child retest itself.
+export type ConversationRetestStatus = "pending" | "running" | "completed" | "failed" | "stopped" | "skipped";
+export type ConversationRetestVerdict = "" | "reproduced" | "fixed" | "inconclusive";
+
+export interface ConversationRetest {
+  id: number;
+  parent_conversation_id: number;
+  finding_id: string;
+  finding_title?: string;
+  finding_severity?: string;
+  position: number;
+  status: ConversationRetestStatus;
+  verdict?: ConversationRetestVerdict;
+  notes?: string;
+  summary?: string;
+  evidence?: string;
+  evidence_truncated?: boolean;
+  error?: string;
+  retest_id?: number;
+  conversation_id?: number;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
 }
 
 // ---- Backend logs (/logs page) ----

@@ -415,6 +415,29 @@ A vulnerability retest can start as a joint retest: pick up to two extra agents 
 and the retest agent still leads, records the reproduced/fixed/inconclusive conclusion and its
 evidence through the existing retest lifecycle, and keeps the single-agent retest behaviour intact.
 
+### Sequential child retests from a chat
+
+A chat agent that has the `queue_finding_retests` and `collect_finding_retest_results` tools bound
+(for example the built-in Auto or Penetration testing assistant, or any custom agent you bind them
+to) can retest several findings without leaving the discussion. Ask it to retest specific findings;
+the tool accepts only existing finding IDs — there are no target, scope, or URL arguments, so it
+cannot expand the engagement. Each finding is queued in request order, at most five pending or
+running per conversation, and a duplicate or already-active retest is not started twice.
+
+Retests run strictly one at a time per conversation. Each child gets its own retester conversation
+linked to the parent, with the stored finding snapshot, evidence, assets and task constraints, and
+the existing retest lifecycle records the reproduced/fixed/inconclusive verdict and evidence (a
+completed "Fixed" verdict still updates the finding status, exactly as a manual retest does). The
+parent chat shows the queue with pending/running/completed/failed/stopped/skipped states, the
+verdict, and links to the child conversation and the finding; the stop button cancels the remaining
+queue and the running child. Starting a retest by hand, and single-agent chats, are unchanged.
+
+When the children finish, the agent reads their verdicts and evidence with the collect tool, waits
+for running retests if needed, and writes a consolidated assessment in the parent conversation.
+Nothing changes a finding's severity automatically — every severity conclusion must cite the child
+evidence. Queued work is process-local: a restart stops unfinished queue items (they can be queued
+again), and deleting the parent conversation removes its children.
+
 ---
 
 ## Architecture

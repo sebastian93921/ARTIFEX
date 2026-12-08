@@ -75,13 +75,24 @@ func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 // and persists the first message. A finding row lock deduplicates simultaneous
 // clicks across clients; an existing active run is returned without dispatching.
 func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes string) (*FindingRetest, *Conversation, bool, error) {
-	return d.CreateFindingRetestWithParticipants(ctx, findingID, notes, nil)
+	return d.createFindingRetest(ctx, findingID, notes, nil, nil)
 }
 
 // CreateFindingRetestWithParticipants is CreateFindingRetest for a joint retest:
 // participants carries the agents taking part, retester first, so the joint
 // conversation reuses the same retest lifecycle as the single-agent run.
 func (d *DB) CreateFindingRetestWithParticipants(ctx context.Context, findingID int64, notes string, participants []string) (*FindingRetest, *Conversation, bool, error) {
+	return d.createFindingRetest(ctx, findingID, notes, participants, nil)
+}
+
+// CreateQueuedFindingRetest starts one child retest for a parent chat's queue.
+// Admission is the same active-retest check as a manual start, so a finding
+// already being retested is returned with created=false instead of running twice.
+func (d *DB) CreateQueuedFindingRetest(ctx context.Context, findingID int64, notes string, parentConversationID int64) (*FindingRetest, *Conversation, bool, error) {
+	return d.createFindingRetest(ctx, findingID, notes, nil, &parentConversationID)
+}
+
+func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes string, participants []string, parentConversationID *int64) (*FindingRetest, *Conversation, bool, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, false, err
@@ -108,8 +119,8 @@ func (d *DB) CreateFindingRetestWithParticipants(ctx context.Context, findingID 
 	if runes := []rune(title); len(runes) > 100 {
 		title = string(runes[:100])
 	}
-	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,participants) VALUES ($1,$2,$3::jsonb) RETURNING `+convCols,
-		FindingRetestAgentKey, locale.Text(locale.FromContext(ctx), "Retest #%d · %s", findingID, title), participantsJSON(participants)))
+	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,participants,parent_conversation_id) VALUES ($1,$2,$3::jsonb,$4) RETURNING `+convCols,
+		FindingRetestAgentKey, locale.Text(locale.FromContext(ctx), "Retest #%d · %s", findingID, title), participantsJSON(participants), parentConversationID))
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -167,6 +178,12 @@ func (d *DB) FindingRetestForConversation(ctx context.Context, conversationID in
 	}
 	err = d.QueryRowContext(ctx, `SELECT snapshot FROM finding_retests WHERE id=$1`, r.ID).Scan(&r.Snapshot)
 	return r, err
+}
+
+// FindingRetestByID reads one retest without its snapshot; queue runners only
+// need the sealed status/verdict after a child turn ends.
+func (d *DB) FindingRetestByID(id int64) (*FindingRetest, error) {
+	return scanRetest(d.QueryRow(`SELECT `+retestCols+` FROM finding_retests WHERE id=$1`, id))
 }
 
 // FailPendingRetestForConversation seals a conversation's unfinished retest when
