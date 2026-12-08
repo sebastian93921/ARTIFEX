@@ -149,15 +149,6 @@ docker tag ghcr.io/sebastian93921/artifex:2.3.0 artifex:local
 docker compose up -d --no-build
 ```
 
-`v<version>` release tags publish `linux/amd64` and `linux/arm64` images to
-`ghcr.io/sebastian93921/artifex`:
-
-- `:<version>` — immutable full version from `VERSION` (for example `2.3.0`)
-- `:<major>.<minor>` and `:latest` — mutable aliases, moved only when a release
-  tag is pushed; a manual `workflow_dispatch` publishes the immutable version tag only
-- `ghcr.io/sebastian93921/artifex@sha256:<index-digest>` — digest-pinned reference to the
-  multi-arch image index, also attached to the GitHub release notes
-
 The image bundles common tools (ripgrep/curl/vim/npm/nmap…); `./skills` and `./data` are
 bind-mounted so they persist.
 
