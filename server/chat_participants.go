@@ -245,17 +245,28 @@ func (s *Server) stripAgentMentions(pg *db.DB, message string, conversationAgent
 	return stripped, nil
 }
 
+type participantMessage struct {
+	keys      []string
+	text      string
+	changed   bool
+	mentioned []string
+}
+
 // participantsForMessage resolves agent tokens without changing the visible user
 // message. New agents may join a top-level chat until it has three participants;
 // retest threads and child conversations keep their original roster.
-func (s *Server) participantsForMessage(pg *db.DB, c *db.Conversation, message string, lang locale.Lang) ([]string, string, bool, error) {
+func (s *Server) participantsForMessage(pg *db.DB, c *db.Conversation, message string, lang locale.Lang) (participantMessage, error) {
 	registry, err := s.chatAgentRegistry(pg)
 	if err != nil {
-		return nil, "", false, err
+		return participantMessage{}, err
 	}
 	refs, agentText := resolveChatAgentMentions(message, registry)
+	mentioned := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		mentioned = append(mentioned, ref.Key)
+	}
 	if len(refs) == 0 {
-		return c.Participants, agentText, false, nil
+		return participantMessage{keys: c.Participants, text: agentText}, nil
 	}
 	current := c.Participants
 	if len(current) == 0 {
@@ -268,25 +279,39 @@ func (s *Server) participantsForMessage(pg *db.DB, c *db.Conversation, message s
 			continue
 		}
 		if c.ParentConversationID != nil {
-			return nil, "", false, invalidParticipantf("Participants are fixed in a child conversation")
+			return participantMessage{}, invalidParticipantf("Participants are fixed in a child conversation")
 		}
 		r, err := pg.FindingRetestForConversation(context.Background(), c.ID)
 		if err != nil {
-			return nil, "", false, err
+			return participantMessage{}, err
 		}
 		if r != nil {
-			return nil, "", false, invalidParticipantf("Participants are fixed when a retest starts; start a new retest to include %s", ref.Name)
+			return participantMessage{}, invalidParticipantf("Participants are fixed when a retest starts; start a new retest to include %s", ref.Name)
 		}
 		if len(next) >= maxChatParticipants {
-			return nil, "", false, invalidParticipantf("A joint conversation supports at most %d agents", maxChatParticipants)
+			return participantMessage{}, invalidParticipantf("A joint conversation supports at most %d agents", maxChatParticipants)
 		}
 		next = append(next, ref.Key)
 		changed = true
 	}
 	if len(next) < minChatParticipants {
-		return c.Participants, agentText, false, nil
+		return participantMessage{keys: c.Participants, text: agentText, mentioned: mentioned}, nil
 	}
-	return next, agentText, changed, nil
+	return participantMessage{keys: next, text: agentText, changed: changed, mentioned: mentioned}, nil
+}
+
+type directAgentContextKey struct{}
+
+func withDirectAgentKey(ctx context.Context, key string) context.Context {
+	if key == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, directAgentContextKey{}, key)
+}
+
+func directAgentKeyFromContext(ctx context.Context) string {
+	key, _ := ctx.Value(directAgentContextKey{}).(string)
+	return key
 }
 
 // writeChatParticipantsError maps participant validation failures to 400 and
