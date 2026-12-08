@@ -97,6 +97,8 @@ which saves you from collecting the same data twice:
 
 ## Installation
 
+See [INSTALL.md](INSTALL.md) for GHCR/source installation, exact-version deployment, upgrades, rollback, and the AI-agent deployment checklist.
+
 ### GLM and other model providers
 
 The **LLM → New** form includes GLM-5.3 configuration templates for Z.ai's General API and a

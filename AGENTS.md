@@ -3,6 +3,18 @@
 Rules for coding agents working on this tree. The GitHub Actions check is a
 release gate, not an optional extra.
 
+## Installation, release, and deployment
+
+Read `INSTALL.md` before installing, upgrading, rolling back, or deploying ARTIFEX.
+
+- Prefer the exact-version GHCR image for an unmodified release. Use a source Docker build for code changes or commits without a published image.
+- Never deploy an uncontrolled `latest` tag. Verify that the Git tag, `VERSION`, `web/package.json`, and `web/package-lock.json` agree with `python3 scripts/check-version.py vX.Y.Z`.
+- For a release, update `VERSION`, run `(cd web && npm version --no-git-tag-version "$(cat ../VERSION)")`, update `CHANGELOG.md`, merge the change, then push one `vX.Y.Z` tag. The release workflow publishes GHCR images and release notes; it does not deploy a running installation.
+- For deployment, inspect the current image/version first and change only the required service. Do not recreate PostgreSQL or unrelated services unless explicitly requested.
+- Preserve the nested-Podman privileges in `docker-compose.yml` when containment is required. Do not add host NAT/firewall rules as a substitute for the documented browser/sandbox design.
+- Never print or commit `.env`, `config.json`, credentials, tokens, database DSNs, or private keys.
+- After every install, upgrade, or rollback, verify the running image/version and both `/api/health` and `/api/ready`. A successful command alone is not a verified deployment.
+
 ## CI is a hard gate
 
 `.github/workflows/ci.yml` runs on every push to `main` and on every pull
