@@ -723,7 +723,7 @@ function UserRow({ step, intent, getDetail }: { step: Activity; intent?: boolean
 // AnswerBlock renders the agent's FINAL answer (kind="result") in full — never
 // collapsed. The summary is a truncated first line, so the full text is pulled
 // from the detail and shown inline.
-function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: number) => Promise<string> }) {
+function AnswerBlock({ step, getDetail, showWorker = false }: { step: Activity; getDetail: (seq: number) => Promise<string>; showWorker?: boolean }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
 
@@ -757,7 +757,10 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
           <Markdown text={full ?? step.summary} />
         )}
       </div>
-      <ActivityTime ts={step.ts} />
+      <div className="flex items-center gap-1.5">
+        {showWorker && <span className={chip(step.worker)}>{step.worker}</span>}
+        <ActivityTime ts={step.ts} />
+      </div>
     </div>
   );
 }
@@ -772,17 +775,19 @@ function ExecView({
   chat,
   fetchDetail,
   focusedSeq,
+  showWorkerIdentity = false,
 }: {
   activity: Activity[];
   taskId?: string;
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  showWorkerIdentity?: boolean;
 }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
 
-  const showWorker = new Set(activity.map((a) => a.worker)).size > 1;
+  const showWorker = showWorkerIdentity || new Set(activity.map((a) => a.worker)).size > 1;
   // default detail fetcher: the task-scoped activity endpoint. The chat page passes
   // its own (conversation-scoped) fetcher instead.
   const getDetail = React.useCallback(
@@ -801,7 +806,7 @@ function ExecView({
         ) : g.type === "user" ? (
           <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
         ) : g.type === "answer" ? (
-          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
+          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} showWorker={showWorker} />
         ) : g.type === "tool" ? (
           <ToolBlock
             key={"t" + g.key}
@@ -830,6 +835,7 @@ export function Transcript({
   chat,
   fetchDetail,
   focusedSeq,
+  showWorkerIdentity = false,
 }: {
   activity: Activity[];
   live?: boolean;
@@ -837,6 +843,7 @@ export function Transcript({
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  showWorkerIdentity?: boolean;
 }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
@@ -855,7 +862,7 @@ export function Transcript({
   }, [focusedSeq]);
   return (
     <div ref={transcriptRef} className="flex flex-col gap-1" style={focusPadding ? { paddingBlock: focusPadding } : undefined}>
-      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} />
+      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} showWorkerIdentity={showWorkerIdentity} />
       {live && (
         <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
           <span className="flex gap-1">
