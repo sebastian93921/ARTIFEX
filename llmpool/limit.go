@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"github.com/Autumn-27/norma/llm"
 )
 

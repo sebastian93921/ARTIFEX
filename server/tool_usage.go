@@ -7,8 +7,8 @@ import (
 
 	actool "github.com/Autumn-27/norma/tool"
 
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 type toolUsageRecorder interface {

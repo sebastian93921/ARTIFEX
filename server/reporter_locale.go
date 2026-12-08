@@ -3,7 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 func init() {

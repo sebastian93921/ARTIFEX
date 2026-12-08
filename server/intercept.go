@@ -10,11 +10,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/guard"
-	"github.com/sebastian93921/artifex/intercept"
-	"github.com/sebastian93921/artifex/llmrec"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/guard"
+	"github.com/sebastianmkk/artifex/intercept"
+	"github.com/sebastianmkk/artifex/llmrec"
+	"github.com/sebastianmkk/artifex/locale"
 	"github.com/Autumn-27/norma/llm"
 )
 

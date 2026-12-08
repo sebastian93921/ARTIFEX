@@ -10,10 +10,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"sort"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
 

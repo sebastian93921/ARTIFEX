@@ -6,7 +6,7 @@ import (
 	"iter"
 	"testing"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 )

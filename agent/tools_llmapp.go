@@ -35,8 +35,8 @@ import (
 
 	actool "github.com/Autumn-27/norma/tool"
 
-	"github.com/sebastian93921/artifex/llmguard"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/llmguard"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 //go:embed data/llmapp_payloads.json

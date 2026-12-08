@@ -17,7 +17,7 @@ NOTES = REPO / "scripts" / "release-notes.py"
 IMAGE_NOTES = REPO / "scripts" / "release-image-notes.py"
 
 DIGEST = "sha256:" + "0123456789abcdef" * 4
-REPOSITORY = "ghcr.io/sebastian93921/artifex"
+REPOSITORY = "ghcr.io/sebastianmkk/artifex"
 REFERENCE = f"{REPOSITORY}@{DIGEST}"
 
 CHANGELOG = """# Changelog

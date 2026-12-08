@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastian93921/artifex/notify"
+	"github.com/sebastianmkk/artifex/notify"
 )
 
 // These tests connect to PostgreSQL and skip if unavailable. Their SQL uses

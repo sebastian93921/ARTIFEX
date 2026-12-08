@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // testDB opens a DB connection, skipping if PG is unavailable.

@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // hasSkillTool reports whether the packed tool set contains the Skill meta-tool.

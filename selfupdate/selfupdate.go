@@ -22,7 +22,7 @@ package selfupdate
 
 import (
 	"encoding/json"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"os"
 	"path/filepath"
 	"strconv"

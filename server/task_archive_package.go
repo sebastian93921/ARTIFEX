@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"io"
 	"io/fs"
 	"log"
@@ -17,7 +17,7 @@ import (
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
-	pgdb "github.com/sebastian93921/artifex/db"
+	pgdb "github.com/sebastianmkk/artifex/db"
 )
 
 const (

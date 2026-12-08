@@ -10,8 +10,8 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/internal/browsershot"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/internal/browsershot"
 )
 
 type chatShotProvider struct {

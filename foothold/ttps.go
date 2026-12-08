@@ -7,8 +7,8 @@ package foothold
 import (
 	"strings"
 
-	"github.com/sebastian93921/artifex/attack"
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/attack"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // EvidenceFor names the ledger field a technique mapping came from. The UI shows

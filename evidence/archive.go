@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/sebastian93921/artifex/internal/archivefs"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/internal/archivefs"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 // Install a verified body using only rooted operations. Replacing an existing

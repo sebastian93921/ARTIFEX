@@ -8,7 +8,7 @@ package enrich
 
 import (
 	"crypto/tls"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"html"
 	"io"
 	"log"
@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"

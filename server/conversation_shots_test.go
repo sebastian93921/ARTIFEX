@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // conversationTestServer is a minimal chat server over the configured test

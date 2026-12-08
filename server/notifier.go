@@ -4,14 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"log"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/notify"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/notify"
 )
 
 // Global keys use the existing settings table; no new table is needed.

@@ -17,9 +17,9 @@ name: release
 #
 # Job output contract consumed by the release-notes job:
 #   image.version    2.3.0                                  (from VERSION)
-#   image.image      ghcr.io/sebastian93921/artifex         (repository)
+#   image.image      ghcr.io/sebastianmkk/artifex          (repository)
 #   image.digest     sha256:...                             (multi-arch index digest)
-#   image.reference  ghcr.io/sebastian93921/artifex@sha256:...
+#   image.reference  ghcr.io/sebastianmkk/artifex@sha256:...
 #   image.tags       newline-separated tags pushed by this run
 #   image.published  true only when the index was pushed and verified
 
@@ -47,7 +47,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE_REPOSITORY: ghcr.io/sebastian93921/artifex
+  IMAGE_REPOSITORY: ghcr.io/sebastianmkk/artifex
   IMAGE_PLATFORMS: linux/amd64,linux/arm64
 
 jobs:

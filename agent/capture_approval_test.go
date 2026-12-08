@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/guard"
-	"github.com/sebastian93921/artifex/intercept"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/guard"
+	"github.com/sebastianmkk/artifex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"

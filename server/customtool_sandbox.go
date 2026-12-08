@@ -12,8 +12,8 @@ import (
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/sebastian93921/artifex/locale"
-	"github.com/sebastian93921/artifex/sandbox"
+	"github.com/sebastianmkk/artifex/locale"
+	"github.com/sebastianmkk/artifex/sandbox"
 )
 
 func sandboxEnv(tc *actool.ToolContext) []string {

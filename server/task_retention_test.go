@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	pgdb "github.com/sebastian93921/artifex/db"
+	pgdb "github.com/sebastianmkk/artifex/db"
 )
 
 func retentionTestServer(t *testing.T) *Server {

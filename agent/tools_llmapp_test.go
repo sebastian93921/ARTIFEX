@@ -14,7 +14,7 @@ import (
 
 	actool "github.com/Autumn-27/norma/tool"
 
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 func llmTestToolSet(t *testing.T) *ToolSet {

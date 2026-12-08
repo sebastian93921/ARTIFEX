@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 // companyScopeInputs accepts both the new [{kind,value}] contract and the

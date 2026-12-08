@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sebastian93921/artifex/locale"
-	"github.com/sebastian93921/artifex/sandbox"
+	"github.com/sebastianmkk/artifex/locale"
+	"github.com/sebastianmkk/artifex/sandbox"
 )
 
 // Browser-engine values for the browser MCP (settings.browser_engine).

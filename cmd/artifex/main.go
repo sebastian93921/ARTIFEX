@@ -7,7 +7,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"log"
 	"net/http"
 	"os"
@@ -17,10 +17,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/config"
-	"github.com/sebastian93921/artifex/selfupdate"
-	"github.com/sebastian93921/artifex/server"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/config"
+	"github.com/sebastianmkk/artifex/selfupdate"
+	"github.com/sebastianmkk/artifex/server"
 )
 
 // version is the build version, injected at release time via

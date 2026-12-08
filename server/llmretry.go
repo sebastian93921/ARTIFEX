@@ -3,8 +3,8 @@ package server
 import (
 	"time"
 
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // Server-side retry policy resolution; see the LLM retry design. Of the five layers:

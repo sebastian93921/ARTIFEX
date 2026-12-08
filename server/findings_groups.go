@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 const maxFindingFollowUpRunes = 4000

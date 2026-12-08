@@ -2,14 +2,14 @@ package agent
 
 import (
 	"context"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/intercept"
-	"github.com/sebastian93921/artifex/sidequestion"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/intercept"
+	"github.com/sebastianmkk/artifex/sidequestion"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"

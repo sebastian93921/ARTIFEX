@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/llmrec"
-	"github.com/sebastian93921/artifex/locale"
-	"github.com/sebastian93921/artifex/sidequestion"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/llmrec"
+	"github.com/sebastianmkk/artifex/locale"
+	"github.com/sebastianmkk/artifex/sidequestion"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )

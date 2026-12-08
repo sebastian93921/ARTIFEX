@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 
-	"github.com/sebastian93921/artifex/sidequestion"
+	"github.com/sebastianmkk/artifex/sidequestion"
 	"github.com/google/uuid"
 )
 

@@ -112,7 +112,7 @@ ARTIFEX is not listed. See [provider setup and support limits](docs/llm-provider
 ### Option 1: one-click install script (recommended)
 
 ```bash
-git clone https://github.com/sebastian93921/ARTIFEX.git
+git clone https://github.com/sebastianmkk/ARTIFEX.git
 cd artifex
 ./install.sh
 ```
@@ -133,7 +133,7 @@ password).
 ### Option 2: Docker Compose (manual)
 
 ```bash
-git clone https://github.com/sebastian93921/ARTIFEX.git
+git clone https://github.com/sebastianmkk/ARTIFEX.git
 cd artifex
 cp .env.example .env          # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
 docker build --network=host -t artifex:local .   # host network: BuildKit's bridge can time out on proxy.golang.org/npm via VPN
@@ -144,25 +144,25 @@ docker compose up -d          # starts the app + postgres
 To use the published multi-arch GHCR image instead of building locally:
 
 ```bash
-docker pull ghcr.io/sebastian93921/artifex:2.3.0
-docker tag ghcr.io/sebastian93921/artifex:2.3.0 artifex:local
+docker pull ghcr.io/sebastianmkk/artifex:2.3.0
+docker tag ghcr.io/sebastianmkk/artifex:2.3.0 artifex:local
 docker compose up -d --no-build
 ```
 
 `v<version>` release tags publish `linux/amd64` and `linux/arm64` images to
-`ghcr.io/sebastian93921/artifex`:
+`ghcr.io/sebastianmkk/artifex`:
 
 - `:<version>` — immutable full version from `VERSION` (for example `2.3.0`)
 - `:<major>.<minor>` and `:latest` — mutable aliases, moved only when a release
   tag is pushed; a manual `workflow_dispatch` publishes the immutable version tag only
-- `ghcr.io/sebastian93921/artifex@sha256:<index-digest>` — digest-pinned reference to the
+- `ghcr.io/sebastianmkk/artifex@sha256:<index-digest>` — digest-pinned reference to the
   multi-arch image index, also attached to the GitHub release notes
 
 Each release note lists that digest-pinned reference with the immutable tag, so
 a deployment can be pinned without trusting a mutable alias:
 
 ```bash
-docker pull ghcr.io/sebastian93921/artifex@sha256:<index-digest>
+docker pull ghcr.io/sebastianmkk/artifex@sha256:<index-digest>
 ```
 
 The notes are only created after the image job published and verified the
@@ -207,7 +207,7 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 ./start.sh
 ```
 
-> The build source path stays `./cmd/artifex` and the Go module stays `github.com/sebastian93921/artifex`
+> The build source path stays `./cmd/artifex` and the Go module stays `github.com/sebastianmkk/artifex`
 > for compatibility with upstream. Only the output binary is named `artifex`.
 
 > Start with `start.sh` / `start.bat`, not `./artifex` directly. It is a supervisor: after the

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/sidequestion"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/sidequestion"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )

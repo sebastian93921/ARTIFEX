@@ -3,7 +3,7 @@ package foothold
 import (
 	"testing"
 
-	"github.com/sebastian93921/artifex/attack"
+	"github.com/sebastianmkk/artifex/attack"
 )
 
 func hasTTP(ids []string, want string) bool {

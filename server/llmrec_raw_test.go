@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sebastian93921/artifex/agent"
-	"github.com/sebastian93921/artifex/llmrec"
+	"github.com/sebastianmkk/artifex/agent"
+	"github.com/sebastianmkk/artifex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )

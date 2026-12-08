@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 func localizedMessage(lang locale.Lang) Message {

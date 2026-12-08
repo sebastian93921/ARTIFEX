@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // Manual goal CRUD from overview management. These handlers write the same goal nodes as the agent set_goals tool,

@@ -3,8 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/locale"
 	"strconv"
 	"strings"
 	"testing"

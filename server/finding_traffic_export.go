@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/evidence"
-	"github.com/sebastian93921/artifex/locale"
-	"github.com/sebastian93921/artifex/report"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/evidence"
+	"github.com/sebastianmkk/artifex/locale"
+	"github.com/sebastianmkk/artifex/report"
 )
 
 func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage string, now time.Time, langs ...locale.Lang) error {

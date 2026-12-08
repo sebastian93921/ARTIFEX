@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
-	"github.com/sebastian93921/artifex/sandbox"
+	"github.com/sebastianmkk/artifex/locale"
+	"github.com/sebastianmkk/artifex/sandbox"
 	"log"
 	"runtime/debug"
 

@@ -86,7 +86,7 @@ ARTIFEX 設計成可以完全喺你自己嘅硬件上運行。任何 OpenAI/Anth
 ### 方式一：一鍵安裝腳本（推薦）
 
 ```bash
-git clone https://github.com/sebastian93921/ARTIFEX.git
+git clone https://github.com/sebastianmkk/ARTIFEX.git
 cd artifex
 ./install.sh
 ```
@@ -103,7 +103,7 @@ cd artifex
 ### 方式二：Docker Compose（手動）
 
 ```bash
-git clone https://github.com/sebastian93921/ARTIFEX.git
+git clone https://github.com/sebastianmkk/ARTIFEX.git
 cd artifex
 cp .env.example .env          # 設置 POSTGRES_PASSWORD，可選 ANTHROPIC_API_KEY
 docker build --network=host -t artifex:local .   # 用 host network：主機經 VPN 時 BuildKit bridge 可能 TLS timeout
@@ -141,7 +141,7 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 ./start.sh
 ```
 
-> 為兼容上游，構建源路徑保持 `./cmd/artifex`，Go module 保持 `github.com/sebastian93921/artifex`。僅輸出的二進制名為 `artifex`。
+> 為兼容上游，構建源路徑保持 `./cmd/artifex`，Go module 保持 `github.com/sebastianmkk/artifex`。僅輸出的二進制名為 `artifex`。
 
 > 請用 `start.sh` / `start.bat` 啓動，而不是直接運行 `./artifex`。它是個守護腳本：程序退出後按退出碼決定是否重新拉起；直接運行 `./artifex` 時，崩潰後不會被重新拉起。
 > 後台常駐：`nohup ./start.sh >artifex.log 2>&1 &`。

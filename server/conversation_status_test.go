@@ -2,8 +2,8 @@ package server
 
 import (
 	"encoding/json"
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/locale"
 	"go/ast"
 	"go/parser"
 	"go/token"

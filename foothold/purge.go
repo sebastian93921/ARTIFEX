@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // DefaultPurgeTimeout bounds one cleanup script. Longer than a probe because a

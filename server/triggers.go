@@ -3,8 +3,8 @@ package server
 import (
 	"net/http"
 
-	"github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 // ---------- P3 agent triggers (custom agents only) ----------

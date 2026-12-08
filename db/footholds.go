@@ -24,7 +24,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 )
 
 // Foothold statuses. pending = registered but never beat yet; active = recent

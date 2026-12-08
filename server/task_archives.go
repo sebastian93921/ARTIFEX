@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"log"
 	"net/http"
 	"os"
@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sebastian93921/artifex/agent"
-	pgdb "github.com/sebastian93921/artifex/db"
-	"github.com/sebastian93921/artifex/traffic"
+	"github.com/sebastianmkk/artifex/agent"
+	pgdb "github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/traffic"
 )
 
 const taskArchivePollInterval = 2 * time.Second

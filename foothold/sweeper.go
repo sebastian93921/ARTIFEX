@@ -12,7 +12,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // Sweeper drives the heartbeat loop.

@@ -1,7 +1,7 @@
 package server
 
 import (
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 	"sync"
 	"testing"
 )

@@ -4,14 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"net"
 	"net/url"
 	"strconv"
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/sebastian93921/artifex/db"
+	"github.com/sebastianmkk/artifex/db"
 )
 
 // assetInterceptCandidates extracts domain/IP/URL candidates from an asset insertion.

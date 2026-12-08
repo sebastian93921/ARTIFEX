@@ -2,7 +2,7 @@ package db
 
 import (
 	"fmt"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"strconv"
 )
 

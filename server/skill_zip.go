@@ -4,7 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/bzip2"
-	"github.com/sebastian93921/artifex/locale"
+	"github.com/sebastianmkk/artifex/locale"
 	"io"
 	"path"
 	"strings"
