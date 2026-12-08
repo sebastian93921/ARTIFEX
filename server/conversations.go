@@ -438,10 +438,22 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	}
 	msg := strings.TrimSpace(req.Message)
 	// Preserve visible tags, and let newly mentioned agents join this chat.
-	participants, agentText, participantsChanged, err := s.participantsForMessage(pg, c, msg, locale.FromContext(r.Context()))
+	selection, err := s.participantsForMessage(pg, c, msg, locale.FromContext(r.Context()))
 	if err != nil {
 		writeChatParticipantsError(w, err)
 		return
+	}
+	participants, agentText, participantsChanged := selection.keys, selection.text, selection.changed
+	directKey := ""
+	if len(selection.mentioned) == 1 && c.ParentConversationID == nil {
+		retest, err := pg.FindingRetestForConversation(r.Context(), c.ID)
+		if err != nil {
+			writeError(w, 500, err)
+			return
+		}
+		if retest == nil {
+			directKey = selection.mentioned[0]
+		}
 	}
 	if agentText == "" && len(req.Attachments) == 0 {
 		writeErr(w, 400, locale.Text(responseLanguage(w), "Message is required"))
@@ -508,7 +520,8 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
 	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
-	s.runConversationWithContext(r.Context(), c, composeAgentMessageForLanguage(agentMessage, req.Attachments, baseDir, locale.FromContext(r.Context())), busyKey, msg)
+	request := withDirectAgentKey(r.Context(), directKey)
+	s.runConversationWithContext(request, c, composeAgentMessageForLanguage(agentMessage, req.Attachments, baseDir, locale.FromContext(r.Context())), busyKey, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
@@ -523,6 +536,7 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 func (s *Server) runConversationWithContext(request context.Context, c *db.Conversation, msg, busyKey string, userMessage ...string) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
 	ctx = backgroundLanguage(ctx, request)
+	ctx = withDirectAgentKey(ctx, directAgentKeyFromContext(request))
 	// Only the human-message handler supplies this field, before adding the
 	// attachment manifest. Scheduler/retest prompts must not be labelled as users.
 	if len(userMessage) == 1 {
@@ -599,34 +613,43 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	if ctx.Err() != nil {
 		return
 	}
-	// precedence: the conversation agent's own binding → this conversation's pin → global.
-	ca := s.resolveChatAgent(c)
+	agentKey := c.AgentKey
+	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
+	agentConversation := c
+	if directKey := directAgentKeyFromContext(ctx); directKey != "" {
+		agentKey = directKey
+		agentConversation = &db.Conversation{AgentKey: directKey, LLMProfileID: c.LLMProfileID}
+		sessionID = multiAgentSessionID(c.ID, directKey)
+	}
+	// precedence: the selected agent's own binding → this conversation's pin → global.
+	ca := s.resolveChatAgent(agentConversation)
 	if ca == nil {
 		finishReason = s.chatUnavailableReason(locale.FromContext(ctx))
 		return
 	}
 	pg := s.m.pg
-	maxTurns := s.agentMaxTurns(c.AgentKey)
-	maxDuration := time.Duration(s.agentRunSeconds(c.AgentKey)) * time.Second
+	maxTurns := s.agentMaxTurns(agentKey)
+	maxDuration := time.Duration(s.agentRunSeconds(agentKey)) * time.Second
 	webSearch := false
-	if a, err := pg.GetAgentByKey(c.AgentKey); err == nil && a != nil {
+	if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil {
 		webSearch = a.WebSearch
 	}
-	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
 			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] append activity failed: %v"), c.ID, err)
 		}
 	}
 	var chatErr error
-	if len(c.Participants) >= minChatParticipants {
+	if directAgentKeyFromContext(ctx) != "" {
+		_, chatErr = ca.Chat(ctx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+	} else if len(c.Participants) >= minChatParticipants {
 		// Joint thread: the bounded coordinator runs every participant on its own
 		// session and forwards evidence between them (see conversation_multiagent.go).
 		chatErr = s.runMultiAgentTurn(ctx, c, msg, emit)
 	} else {
 		// On a manual stop ctx is cancelled; Chat already emits a clean "Stopped manually"
 		// step, so skip the raw-error entry — only surface genuine failures.
-		_, chatErr = ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+		_, chatErr = ca.Chat(ctx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
 	}
 	if chatErr != nil {
 		finishReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)

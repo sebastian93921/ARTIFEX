@@ -214,6 +214,40 @@ func TestJointConversationAddsParticipantAndPreservesTags(t *testing.T) {
 	}
 }
 
+func TestSingleMentionRunsOnlySelectedAgent(t *testing.T) {
+	s, _ := newRetestServer(t)
+	mustTestAgent(t, s, "pentester", "Penetration Tester")
+	var calls int
+	var systemPrompt string
+	setRetestProvider(s, retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		calls++
+		if len(req.Messages) > 0 {
+			systemPrompt = req.Messages[0].Text()
+		}
+		return textReply("retester only")
+	}})
+	c, err := s.m.pg.CreateConversationWithParticipants("pentester", "direct assignment", nil, []string{"pentester", "retester"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(c.ID) })
+	body, _ := json.Marshal(map[string]string{"message": "@[agent#retester] verify only this finding"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/conversations/"+strconv.FormatInt(c.ID, 10)+"/messages", strings.NewReader(string(body)))
+	req.SetPathValue("id", strconv.FormatInt(c.ID, 10))
+	s.pgSendConversationMessage(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("direct assignment rejected: %d %s", rec.Code, rec.Body)
+	}
+	waitRetestIdle(t, s)
+	if calls != 1 {
+		t.Fatalf("calls=%d; a single mention must run only the selected agent", calls)
+	}
+	if !strings.Contains(systemPrompt, "vulnerability retest agent") {
+		t.Fatalf("wrong agent prompt: %.500s", systemPrompt)
+	}
+}
+
 func TestSingleAgentConversationCanAddSecondParticipant(t *testing.T) {
 	s, _ := newRetestServer(t)
 	mustTestAgent(t, s, "pentester", "Penetration Tester")
