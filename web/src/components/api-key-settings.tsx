@@ -25,7 +25,10 @@ export function APIKeySettings() {
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState(false);
   const [name, setName] = React.useState("");
+  const [tasksRead, setTasksRead] = React.useState(true);
   const [write, setWrite] = React.useState(false);
+  const [mcpRead, setMcpRead] = React.useState(false);
+  const [mcpWrite, setMcpWrite] = React.useState(false);
   const [expiry, setExpiry] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -60,6 +63,14 @@ export function APIKeySettings() {
   }, [loadKeys]);
 
   const disabled = loading || busy || !!secret || !!revokeTarget;
+  // mcp:write never stands alone: a write-only key would discover nothing but
+  // the writes it is already allowed to perform.
+  const scopes = [
+    ...(tasksRead ? ["tasks:read" as const] : []),
+    ...(tasksRead && write ? ["tasks:write" as const] : []),
+    ...(mcpRead ? ["mcp:read" as const] : []),
+    ...(mcpRead && mcpWrite ? ["mcp:write" as const] : []),
+  ];
 
   async function createKey(event: React.FormEvent) {
     event.preventDefault();
@@ -70,7 +81,11 @@ export function APIKeySettings() {
       setError(t("settings.apiKeyInvalidName"));
       return;
     }
-    const input: CreateAPIKeyInput = { name: label, scopes: write ? ["tasks:read", "tasks:write"] : ["tasks:read"] };
+    if (scopes.length === 0) {
+      setError(t("settings.apiKeyNoScopes"));
+      return;
+    }
+    const input: CreateAPIKeyInput = { name: label, scopes };
     if (expiry) {
       const date = new Date(expiry);
       if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now()) {
@@ -89,7 +104,10 @@ export function APIKeySettings() {
       setCopyError(false);
       setKeys((previous) => [metadata, ...previous]);
       setName("");
+      setTasksRead(true);
       setWrite(false);
+      setMcpRead(false);
+      setMcpWrite(false);
       setExpiry("");
       // Re-read metadata after the write without making secret visibility depend on it.
       await loadKeys();
@@ -159,7 +177,22 @@ export function APIKeySettings() {
           </div>
           <fieldset disabled={disabled} className="flex flex-col gap-2">
             <legend className="mb-2 text-sm font-medium">{t("settings.apiKeyPermissions")}</legend>
-            <p className="text-muted-foreground text-sm">{t("settings.apiKeyRead")}</p>
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="api-key-tasks-read" className="text-sm font-normal">
+                {t("settings.apiKeyRead")}
+              </Label>
+              <Switch
+                id="api-key-tasks-read"
+                checked={tasksRead}
+                disabled={disabled}
+                onCheckedChange={(checked) => {
+                  setTasksRead(checked);
+                  if (!checked) {
+                    setWrite(false);
+                  }
+                }}
+              />
+            </div>
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="api-key-write" className="text-sm font-normal">
                 {t("settings.apiKeyWrite")}
@@ -169,11 +202,56 @@ export function APIKeySettings() {
                 checked={write}
                 disabled={disabled}
                 aria-describedby="api-key-write-warning"
-                onCheckedChange={setWrite}
+                onCheckedChange={(checked) => {
+                  setWrite(checked);
+                  if (checked) {
+                    setTasksRead(true);
+                  }
+                }}
               />
             </div>
             <p id="api-key-write-warning" className="text-muted-foreground text-xs">
               {t("settings.apiKeyWriteWarning")}
+            </p>
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="api-key-mcp-read" className="text-sm font-normal">
+                {t("settings.apiKeyMcpRead")}
+              </Label>
+              <Switch
+                id="api-key-mcp-read"
+                checked={mcpRead}
+                disabled={disabled}
+                aria-describedby="api-key-mcp-read-help"
+                onCheckedChange={(checked) => {
+                  setMcpRead(checked);
+                  if (!checked) {
+                    setMcpWrite(false);
+                  }
+                }}
+              />
+            </div>
+            <p id="api-key-mcp-read-help" className="text-muted-foreground text-xs">
+              {t("settings.apiKeyMcpReadHelp")}
+            </p>
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="api-key-mcp-write" className="text-sm font-normal">
+                {t("settings.apiKeyMcpWrite")}
+              </Label>
+              <Switch
+                id="api-key-mcp-write"
+                checked={mcpWrite}
+                disabled={disabled}
+                aria-describedby="api-key-mcp-write-warning"
+                onCheckedChange={(checked) => {
+                  setMcpWrite(checked);
+                  if (checked) {
+                    setMcpRead(true);
+                  }
+                }}
+              />
+            </div>
+            <p id="api-key-mcp-write-warning" className="text-muted-foreground text-xs">
+              {t("settings.apiKeyMcpWriteWarning")}
             </p>
           </fieldset>
           <div className="flex flex-col gap-2">

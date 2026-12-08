@@ -4,7 +4,7 @@
 export type TaskStatus = "created" | "queued" | "pending" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
-export type APIKeyScope = "tasks:read" | "tasks:write";
+export type APIKeyScope = "tasks:read" | "tasks:write" | "mcp:read" | "mcp:write";
 
 export interface APIKeyMetadata {
   id: number;

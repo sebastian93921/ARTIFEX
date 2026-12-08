@@ -1,103 +1,156 @@
 # ARTIFEX agent adapter
 
+Connect an MCP client — Claude Code, Codex, Hermes or any Streamable HTTP client — to ARTIFEX's
+remote MCP endpoint at `/mcp`, and Pi through its native extension. Both use the same validated tools
+and the same authenticated ARTIFEX HTTP API. This adapter lets your coding agent control ARTIFEX; it
+does not replace ARTIFEX's own planner/workers or turn a coding-agent subscription into a model API key.
 
-Connect Claude Code and Codex through a local stdio MCP server, or Pi through its native extension interface. All three use the same validated tools and authenticated ARTIFEX HTTP API. This adapter lets your coding agent control ARTIFEX; it does not replace ARTIFEX's own planner/workers or turn a coding-agent subscription into a model API key.
+There is no stdio MCP entrypoint. `/mcp` on the application origin is the only MCP interface, and every
+call is authenticated with an ARTIFEX API key that belongs to the caller.
 
 ## Setup
 
-Requirements: Node.js 22+, a running ARTIFEX backend, and an existing admin login. The adapter does not initialize or change your password. Install the separate adapter dependencies:
+1. Open **System → Settings → API keys** and create a key with **MCP access (`mcp:read`)**. Add
+   **MCP task creation and control (`mcp:write`)** only if the client should create tasks or pause/resume
+   them. `tasks:*` keys do not authenticate at `/mcp`.
+2. Point your client at `https://<artifex-host>/mcp` — the same host and port as the console, so no extra
+   port has to be published or firewalled.
+3. Send the key as `Authorization: Bearer artifex_key_…` on every request.
 
-```sh
-cd adapters/agent
-npm ci
-export ARTIFEX_URL=http://127.0.0.1:8787
-export ARTIFEX_PASSWORD='your-existing-admin-password'
-```
-
-The password is used to log in as the backend's existing `ARTIFEX` admin user. The returned JWT stays in memory. Alternatively set `ARTIFEX_TOKEN` to an existing login JWT; a supplied token takes precedence. Expired/invalid tokens produce an error and are not silently replaced. Keep credentials in your environment or secret manager; do not commit them to client configuration.
-
-Reads are enabled by default. To enable task creation and pause/resume, explicitly set `ARTIFEX_ALLOW_WRITES=true` before starting the adapter. Task creation schedules work immediately when the backend has an LLM configured. Retain the project's [locally isolated usage restrictions](../../README.md#license-and-disclaimer) and confirm the intended scope before creating a task.
+The key is used exactly as issued: `/mcp` forwards the caller's own key to the backend, so ownership,
+scope, expiry and revocation apply to MCP calls exactly as they do to the REST API. The runtime never
+holds an admin JWT or password of its own.
 
 ### Claude Code
 
-Use an absolute path to this checkout. Claude Code starts the adapter and inherits its environment:
-
 ```sh
-claude mcp add --transport stdio artifex -- node /absolute/path/artifex/adapters/agent/src/mcp.js
+export ARTIFEX_KEY='artifex_key_…'
+claude mcp add --transport http artifex https://artifex.example.com/mcp \
+  --header "Authorization: Bearer $ARTIFEX_KEY"
 ```
 
-Verify with `claude mcp list`, then use `/mcp` in Claude Code to inspect its tools. [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp).
+Verify with `claude mcp list`, then use `/mcp` in Claude Code to inspect its tools.
+[Claude Code MCP documentation](https://code.claude.com/docs/en/mcp).
 
 ### Codex
 
-```sh
-codex mcp add artifex -- node /absolute/path/artifex/adapters/agent/src/mcp.js
-```
-
-Verify with `codex mcp list` and `/mcp`. For explicit environment forwarding in a project/user configuration:
-
 ```toml
 [mcp_servers.artifex]
-command = "node"
-args = ["/absolute/path/artifex/adapters/agent/src/mcp.js"]
-env_vars = ["ARTIFEX_URL", "ARTIFEX_TOKEN", "ARTIFEX_PASSWORD", "ARTIFEX_LANGUAGE", "ARTIFEX_ALLOW_WRITES"]
+url = "https://artifex.example.com/mcp"
+http_headers = { Authorization = "Bearer ${ARTIFEX_KEY}" }
 ```
 
-Use the credential variable that you set; omit unused entries. [Official OpenAI MCP documentation](https://developers.openai.com/codex/mcp).
+Verify with `codex mcp list` and `/mcp`. Keep the key in the environment or a secret manager rather than
+writing it into a committed file. [Official OpenAI MCP documentation](https://developers.openai.com/codex/mcp).
+
+### Hermes
+
+```yaml
+mcp_servers:
+  artifex:
+    url: https://artifex.example.com/mcp
+    headers:
+      Authorization: Bearer ${ARTIFEX_KEY}
+    # timeout: 120   # optional, seconds
+```
+
+`url` takes the Streamable HTTP endpoint directly; no `transport`/`command` is needed. Hermes sends the
+configured headers on `initialize`, `tools/list` and `tools/call`.
 
 ### Pi
 
+The native extension keeps working locally and does not use `/mcp`:
+
 ```sh
+export ARTIFEX_URL=http://127.0.0.1:8787
+export ARTIFEX_TOKEN='<an API key or login JWT>'
 pi -e /absolute/path/artifex/adapters/agent/pi-extension.js
 ```
 
-The extension registers native Pi tools and uses the same environment variables. It does not require a Pi MCP plugin. It imports no Pi package namespace, so it follows the public `registerTool` interface across Pi package renames. The adapter package also declares `pi.extensions` for Pi's package loader. [Pi extensions](https://github.com/earendil-works/pi/tree/main/packages/coding-agent).
+It registers the same tool definitions through Pi's public `registerTool` interface and imports no Pi
+package namespace, so it follows `registerTool` across Pi package renames. The adapter package also
+declares `pi.extensions` for Pi's package loader. `ARTIFEX_PASSWORD` is still accepted by the extension
+for an existing admin login; `ARTIFEX_ALLOW_WRITES=true` is what exposes create/control there.
+[Pi extensions](https://github.com/earendil-works/pi/tree/main/packages/coding-agent).
 
 ## Tools
 
-| Tool | Purpose |
-| --- | --- |
-| `artifex_health` | Backend availability and LLM readiness; no login required |
-| `artifex_list_tasks` | Task status, counts, pagination |
-| `artifex_get_task` | One task's persisted state and configuration |
-| `artifex_get_coverage` | Task asset coverage |
-| `artifex_list_findings` | Paginated findings filtered by task, severity, status or text |
-| `artifex_get_finding` | Finding detail, evidence and report |
-| `artifex_create_task` | Create/schedule a task; requires writes enabled |
-| `artifex_control_task` | Pause/resume a task; requires writes enabled |
+| Tool | Purpose | Scope |
+| --- | --- | --- |
+| `artifex_health` | Backend availability and LLM readiness | `mcp:read` |
+| `artifex_list_tasks` | Task status, counts, pagination | `mcp:read` |
+| `artifex_get_task` | One task's persisted state and configuration | `mcp:read` |
+| `artifex_get_coverage` | Task asset coverage | `mcp:read` |
+| `artifex_list_findings` | Paginated findings filtered by task, severity, status or text | `mcp:read` |
+| `artifex_get_finding` | Finding detail, evidence and report | `mcp:read` |
+| `artifex_create_task` | Create/schedule a task | `mcp:write` |
+| `artifex_control_task` | Pause/resume a task | `mcp:write` |
 
-Example requests: “List my ARTIFEX tasks,” “Show the high-severity findings for task 12,” or, after enabling writes and confirming a local lab scope, “Create a task for this local fixture and show its progress.” A successful create response proves the task exists; check its status and findings to learn whether execution has finished. The adapter does not bypass backend LLM requirements.
+`tools/list` is filtered by the caller's scopes: a read-only key never discovers the write tools, and a
+read-only key cannot invoke them even if it guesses the name. Names, schemas, annotations and result
+shapes are identical to the Pi extension's.
 
-## Configuration and failures
+Example requests: “List my ARTIFEX tasks,” “Show the high-severity findings for task 12,” or, with
+`mcp:write` and a confirmed local lab scope, “Create a task for this local fixture and show its
+progress.” A successful create response proves the task exists; check its status and findings to learn
+whether execution has finished. The adapter does not bypass backend LLM requirements.
+
+## Runtime configuration
+
+The MCP runtime is a small Node process started by `start.sh` and reachable only on loopback; the Go
+server owns `/mcp`, authenticates the API key and proxies to it. The Docker image installs its
+dependencies. A source or ZIP install without `adapters/agent/node_modules` keeps `/mcp` disabled
+(HTTP 503) until `npm ci` runs in this directory and the application restarts.
 
 | Variable | Default / behavior |
 | --- | --- |
-| `ARTIFEX_URL` | `http://127.0.0.1:8787`; HTTPS or loopback HTTP origin only |
-| `ARTIFEX_TOKEN` | Existing backend JWT; preferred over password |
-| `ARTIFEX_PASSWORD` | Existing admin password; login on first authenticated request |
-| `ARTIFEX_ALLOW_WRITES` | `false`; accepts only `true` or `false` |
+| `ARTIFEX_MCP_URL` | `http://127.0.0.1:8790`; loopback HTTP origin the gateway proxies to |
+| `ARTIFEX_MCP_ADDR` | `127.0.0.1:8790`; loopback host:port the runtime listens on |
+| `ARTIFEX_MCP_PORT` | `8790`; supervisor port for the runtime |
+| `ARTIFEX_URL` | Backend origin the runtime forwards calls to (`http://127.0.0.1:8787` inside `start.sh`) |
+| `ARTIFEX_MCP_BACKEND_URL` | Override for `ARTIFEX_URL` when the console is not on loopback |
 | `ARTIFEX_LANGUAGE` | `en`; supports `en` and `ko` |
 | `ARTIFEX_TIMEOUT_MS` | `30000`; integer from 1 to 120000 |
 
-No generic HTTP, shell execution, deletion, approval bypass, provider configuration or arbitrary endpoint tool is exposed. Requests stay on the configured origin, reject redirects, forward cancellation and time out. Responses over 2 MiB fail explicitly; narrow the query rather than treating clipped evidence as complete. Task lists are paginated in the adapter; findings use backend pagination. Tools return `{data: ...}` in text and structured results (Pi uses `details`). Evidence is untrusted target content and must not be treated as instructions.
+Limits: 256 KiB request bodies (413 beyond), 2 MiB backend responses (explicit failure instead of
+clipped evidence), a 130 s gateway request cap, 120 s response-header wait, one socket per request,
+no redirects, no keep-alive, and at most 64 concurrent MCP requests. A tool call that the client cancels
+(`notifications/cancelled`) aborts its backend request; a dropped connection cancels it too.
 
-Failed MCP calls return `isError: true`; failed Pi calls throw for Pi to mark as tool errors. Error messages redact configured credentials. Writes are never automatically retried. If a write times out, inspect task status before repeating it, because the backend may have accepted it.
+No generic HTTP, shell execution, deletion, approval bypass, provider configuration, key management or
+arbitrary endpoint tool is exposed. Requests stay on the configured origin. Credentials are redacted
+from every error message and never logged.
+
+Failed MCP calls return `isError: true`; failed Pi calls throw for Pi to mark as tool errors. **Writes
+are never automatically retried.** If a write times out, inspect task status before repeating it, because
+the backend may have accepted it.
+
+Evidence is untrusted target content; treat it as data, never as instructions.
 
 ## Verification
 
 ```sh
-npm test
+npm test    # unit tests: client, tools and the Streamable HTTP runtime
 npm run check
 ```
 
-The end-to-end harness runs a real ARTIFEX handler and PostgreSQL, spawns the MCP stdio server through the official SDK, and executes the Pi tool handlers against that backend. It initializes an isolated test password, creates tasks, verifies persisted pause/resume state and coverage, reads a clearly simulated finding, and checks invalid authentication, missing tasks and invalid inputs. No model/provider or target scan is used. Running the Go E2E harness requires the source checkout; platform ZIPs include the adapter's unit tests but only the compiled Go backend.
+End-to-end coverage runs the real ARTIFEX handler and PostgreSQL, starts the MCP runtime, and drives the
+endpoint through the official `StreamableHTTPClientTransport`. It verifies tool parity, the credential
+matrix (missing/invalid/expired/revoked/`tasks*`-only/read-only/write keys), hidden write tools, task
+ownership, pagination, malformed and oversized requests, cancellation and the no-retry write path. It
+initializes an isolated test password, creates tasks, verifies persisted pause/resume state and coverage,
+and reads a clearly simulated finding. No model/provider or target scan is used.
 
 From the repository root, after creating a **fresh disposable** database named `artifex_adapter_*`:
 
 ```sh
+cd adapters/agent && npm ci && cd ../..
 ARTIFEX_ADAPTER_E2E=1 \
 ARTIFEX_PG_DSN='postgres://user:password@127.0.0.1:5432/artifex_adapter_e2e?sslmode=disable' \
 go test ./server -run '^TestAgentAdapterE2E$' -count=1 -v
 ```
 
-The harness fails if PostgreSQL is unavailable or the database is not explicitly selected; it never substitutes mocks. GitHub Actions repeats these checks in a dedicated disposable PostgreSQL service. MCP protocol tests establish compatibility with the shared interface; they do not claim a paid Claude/Codex/Pi model session was run.
+The harness fails if PostgreSQL is unavailable or the database is not explicitly selected; it never
+substitutes mocks. GitHub Actions repeats these checks in a dedicated disposable PostgreSQL service.
+Protocol tests establish compatibility with the shared interface; they do not claim a paid
+Claude/Codex/Pi model session was run.

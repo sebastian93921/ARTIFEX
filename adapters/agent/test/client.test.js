@@ -72,7 +72,7 @@ test("backend errors redact credentials and writes are never retried", async (t)
   });
   const client = new ARTIFEXClient(configFromEnv({ ARTIFEX_URL: url, ARTIFEX_TOKEN: "fixture-token", ARTIFEX_PASSWORD: "fixture-password" }));
   await assert.rejects(client.request("/api/tasks", { method: "POST", body: {} }), (error) => {
-    assert.match(error.message, /HTTP 401.*redacted.*Sign in again/);
+    assert.match(error.message, /HTTP 401.*redacted.*Replace or re-enable/);
     assert.ok(!error.message.includes("fixture-token"));
     assert.ok(!error.message.includes("fixture-password"));
     return true;

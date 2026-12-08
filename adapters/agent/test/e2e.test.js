@@ -1,24 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import extension from "../pi-extension.js";
 
 const url = process.env.ARTIFEX_E2E_URL;
 assert.ok(url, "Run through ARTIFEX_ADAPTER_E2E=1 go test ./server -run TestAgentAdapterE2E -count=1 -v with a disposable database.");
-const password = process.env.ARTIFEX_E2E_PASSWORD;
-const findingID = process.env.ARTIFEX_E2E_FINDING_ID;
 
-async function connect(t, overrides = {}) {
-  const transport = new StdioClientTransport({
-    command: process.execPath, args: [fileURLToPath(new URL("../src/mcp.js", import.meta.url))],
-    env: { ...process.env, ARTIFEX_URL: url, ARTIFEX_TOKEN: "", ARTIFEX_PASSWORD: password,
-      ARTIFEX_ALLOW_WRITES: "true", ...overrides }, stderr: "pipe",
+const keys = JSON.parse(process.env.ARTIFEX_E2E_KEYS || "{}");
+const findingID = process.env.ARTIFEX_E2E_FINDING_ID;
+const foreignTaskID = process.env.ARTIFEX_E2E_FOREIGN_TASK_ID;
+const password = process.env.ARTIFEX_E2E_PASSWORD;
+const mcpURL = `${url}/mcp`;
+
+async function connect(t, key, headers = {}) {
+  const transport = new StreamableHTTPClientTransport(new URL(mcpURL), {
+    requestInit: { headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...headers } },
   });
   const client = new Client({ name: "artifex-e2e", version: "1.0.0" });
+  t.after(() => client.close().catch(() => {}));
   await client.connect(transport);
-  t.after(() => client.close());
   return client;
 }
 
@@ -29,54 +30,120 @@ async function call(client, name, args = {}) {
   return result.structuredContent.data;
 }
 
-test("MCP stdio → real authenticated backend → persisted task, controls, coverage and findings", async (t) => {
-  const client = await connect(t);
+async function rejected(t, key, status, headers = {}) {
+  await assert.rejects(connect(t, key, headers), (error) => {
+    assert.equal(error.code, status, `${error.code}: ${error.message}`);
+    assert.ok(!error.message.includes("artifex_key_"));
+    return true;
+  });
+}
+
+async function post(body, headers = {}) {
+  return fetch(mcpURL, {
+    method: "POST",
+    body: typeof body === "string" ? body : JSON.stringify(body),
+    headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream", ...headers },
+  });
+}
+
+test("write key: remote Streamable HTTP tool parity and the full task lifecycle", async (t) => {
+  const client = await connect(t, keys.write);
   const { tools } = await client.listTools();
   assert.equal(tools.length, 8);
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), [
+    "artifex_control_task", "artifex_create_task", "artifex_get_coverage", "artifex_get_finding",
+    "artifex_get_task", "artifex_health", "artifex_list_findings", "artifex_list_tasks",
+  ]);
   assert.equal(tools.find((tool) => tool.name === "artifex_create_task").annotations.readOnlyHint, false);
-  const health = await call(client, "health");
-  assert.ok(health);
+  assert.equal(tools.find((tool) => tool.name === "artifex_control_task").annotations.idempotentHint, true);
+  assert.equal(tools.find((tool) => tool.name === "artifex_get_finding").annotations.readOnlyHint, true);
+
+  assert.ok(await call(client, "health"));
   const created = await call(client, "create_task", {
-    name: "Agent adapter E2E", description: "Local isolated fixture; do not contact targets.", goal: "Record a task for adapter verification.",
+    name: "Agent adapter E2E", description: "Local isolated fixture; do not contact targets.",
+    goal: "Record a task for adapter verification.",
   });
   assert.match(created.id, /^[1-9][0-9]*$/);
   assert.equal(created.goal, "Record a task for adapter verification.");
-  const task = await call(client, "get_task", { task_id: created.id });
-  assert.equal(task.id, created.id);
+  assert.equal((await call(client, "get_task", { task_id: created.id })).id, created.id);
   const listed = await call(client, "list_tasks", { limit: 100 });
   assert.ok(listed.tasks.some((task) => task.id === created.id));
+  assert.equal((await call(client, "list_tasks", { page: 100, limit: 1 })).tasks.length, 0);
+
   await call(client, "control_task", { task_id: created.id, action: "pause" });
   assert.equal((await call(client, "get_task", { task_id: created.id })).paused, true);
   await call(client, "control_task", { task_id: created.id, action: "resume" });
   assert.equal((await call(client, "get_task", { task_id: created.id })).paused, false);
   assert.ok(await call(client, "get_coverage", { task_id: created.id }));
-  const findings = await call(client, "list_findings", { severity: "high", q: "adapter fixture" });
+
+  const findings = await call(client, "list_findings", { severity: "high", q: "adapter fixture", limit: 10 });
   assert.ok(findings.items.some((finding) => finding.id === findingID));
   const finding = await call(client, "get_finding", { finding_id: findingID });
   assert.equal(finding.id, findingID);
   assert.match(finding.evidence, /SIMULATED/);
-  const empty = await call(client, "list_findings", { task_id: created.id });
-  assert.equal(empty.total, 0);
-  const page = await call(client, "list_tasks", { page: 100, limit: 1 });
-  assert.equal(page.tasks.length, 0);
+  assert.equal((await call(client, "list_findings", { task_id: created.id })).total, 0);
 });
 
-test("MCP surfaces authentication, missing tasks and invalid input as errors; read-only mode hides writes", async (t) => {
-  const readonly = await connect(t, { ARTIFEX_ALLOW_WRITES: "false" });
-  assert.equal((await readonly.listTools()).tools.length, 6);
-  const disabled = await readonly.callTool({ name: "artifex_create_task", arguments: { description: "x", goal: "y" } });
-  assert.equal(disabled.isError, true);
-  assert.match(disabled.content[0].text, /not found/);
-  const missing = await readonly.callTool({ name: "artifex_get_task", arguments: { task_id: "999999999" } });
-  assert.equal(missing.isError, true);
-  assert.match(missing.content[0].text, /HTTP 404/);
-  const invalid = await readonly.callTool({ name: "artifex_get_task", arguments: { task_id: "../settings" } });
-  assert.equal(invalid.isError, true);
-  const invalidAuth = await connect(t, { ARTIFEX_TOKEN: "invalid-fixture-token", ARTIFEX_PASSWORD: "" });
-  const denied = await invalidAuth.callTool({ name: "artifex_list_tasks", arguments: {} });
-  assert.equal(denied.isError, true);
-  assert.match(denied.content[0].text, /HTTP 401/);
-  assert.ok(!denied.content[0].text.includes("invalid-fixture-token"));
+test("read key: writes stay hidden even when the caller spoofs the scope header", async (t) => {
+  const client = await connect(t, keys.read, { "X-Artifex-Mcp-Scopes": "mcp:read,mcp:write" });
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 6);
+  assert.ok(tools.every((tool) => tool.annotations.readOnlyHint));
+  assert.equal(await call(client, "list_tasks", { limit: 1 }).then((r) => typeof r.total), "number");
+  for (const [name, args] of [
+    ["create_task", { description: "x", goal: "y" }],
+    ["control_task", { task_id: "1", action: "pause" }],
+  ]) {
+    const result = await client.callTool({ name: `artifex_${name}`, arguments: args });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /not found/i);
+  }
+});
+
+test("credentials: missing, invalid, expired, revoked and tasks-only keys never reach /mcp", async (t) => {
+  const anonymous = await post({ jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+  assert.equal(anonymous.status, 401);
+  const expiring = await post({ jsonrpc: "2.0", id: 2, method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } },
+    { Authorization: `Bearer ${keys.expired}` });
+  assert.equal(expiring.status, 401);
+  await rejected(t, keys.invalid, 401);
+  await rejected(t, keys.expired, 401);
+  await rejected(t, keys.revoked, 401);
+  await rejected(t, keys.tasksOnly, 403);
+});
+
+test("task ownership is enforced for API keys", async (t) => {
+  const client = await connect(t, keys.read);
+  await assert.rejects(call(client, "get_task", { task_id: foreignTaskID }), /HTTP 404/);
+  const listed = await call(client, "list_tasks", { limit: 100 });
+  assert.ok(!listed.tasks.some((task) => task.id === foreignTaskID));
+});
+
+test("protocol hardening: GET, malformed JSON and oversized bodies are refused", async () => {
+  const headers = { Authorization: `Bearer ${keys.read}` };
+  const get = await fetch(mcpURL, { headers });
+  assert.equal(get.status, 405);
+  const malformed = await post("{", headers);
+  assert.equal(malformed.status, 400);
+  const oversized = await post({
+    jsonrpc: "2.0", id: 9, method: "tools/call",
+    params: { name: "artifex_health", arguments: { padding: "x".repeat(300 * 1024) } },
+  }, headers);
+  assert.equal(oversized.status, 413);
+});
+
+test("cancellation leaves the runtime healthy for the next call", async (t) => {
+  const client = await connect(t, keys.read);
+  const controller = new AbortController();
+  const call_tasks = client.callTool({ name: "artifex_list_tasks", arguments: { limit: 50 } }, undefined,
+    { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(call_tasks);
+  const fresh = await connect(t, keys.read);
+  assert.equal((await fresh.listTools()).tools.length, 6);
+  assert.ok(await call(fresh, "health"));
 });
 
 test("Pi tools → same real backend → create and read task, retrieve evidence, reject bad IDs", async () => {

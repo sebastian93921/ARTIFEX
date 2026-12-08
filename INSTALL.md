@@ -37,6 +37,11 @@ The default Compose deployment uses host networking and listens on:
 - `8787` — web UI and API
 - `8788` — traffic recording proxy
 
+The remote MCP endpoint is `http://<host>:8787/mcp` on the same listener; the runtime behind it
+listens on `127.0.0.1:8790` only and is started by `start.sh`, so no additional port is published.
+It is disabled (HTTP 503) until `adapters/agent/node_modules` exists — the published image installs it,
+a source tree needs `cd adapters/agent && npm ci`.
+
 Override `ARTIFEX_BIND_ADDR` and `ARTIFEX_PROXY_ADDR` when needed. Persistent data is stored in `./data`, `./skills`, and the `pgdata` Docker volume.
 
 ## Option A: install from GHCR

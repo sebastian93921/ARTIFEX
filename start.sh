@@ -18,6 +18,49 @@ MAX_DELAY=60
 
 child=0
 stopping=0
+mcp_pid=0
+
+# --- remote MCP runtime (loopback only) ---
+# The Go server owns /mcp and proxies to this process, so no extra port is
+# published. Dependencies are installed by the image (or `npm ci` in
+# adapters/agent for a source/ZIP install); without them /mcp reports 503.
+MCP_PORT="${ARTIFEX_MCP_PORT:-8790}"
+app_port() {
+	addr=":8787"
+	prev=""
+	for arg in "$@"; do
+		case "$arg" in
+			-addr=*) addr="${arg#-addr=}" ;;
+			-*) ;;
+			*) [ "$prev" = "-addr" ] && addr="$arg" ;;
+		esac
+		prev="$arg"
+	done
+	printf '%s' "${addr##*:}"
+}
+start_mcp() {
+	[ -f adapters/agent/src/bin.js ] || return 0
+	if [ ! -d adapters/agent/node_modules/@modelcontextprotocol/sdk ]; then
+		echo "[ARTIFEX] $(msg "MCP runtime dependencies missing; /mcp is disabled until npm ci runs in adapters/agent" "MCP 런타임 의존성이 없어 /mcp가 비활성화됩니다. adapters/agent에서 npm ci를 실행하세요")" >&2
+		return 0
+	fi
+	ARTIFEX_MCP_ADDR="127.0.0.1:${MCP_PORT}" \
+	ARTIFEX_URL="${ARTIFEX_MCP_BACKEND_URL:-http://127.0.0.1:$(app_port "$@")}" \
+	ARTIFEX_LANGUAGE="$LANG_SEL" \
+		node adapters/agent/src/bin.js &
+	mcp_pid=$!
+}
+stop_mcp() {
+	if [ "$mcp_pid" -ne 0 ]; then
+		kill -TERM "$mcp_pid" 2>/dev/null || true
+		wait "$mcp_pid" 2>/dev/null || true
+		mcp_pid=0
+	fi
+}
+
+# The gateway reads ARTIFEX_MCP_URL; keep both sides on the same loopback port.
+ARTIFEX_MCP_URL="${ARTIFEX_MCP_URL:-http://127.0.0.1:${MCP_PORT}}"
+export ARTIFEX_MCP_URL
 
 forward() {
 	stopping=1
@@ -26,6 +69,9 @@ forward() {
 	fi
 }
 trap forward INT TERM
+trap 'stop_mcp' EXIT
+
+start_mcp "$@"
 
 delay=1
 while :; do

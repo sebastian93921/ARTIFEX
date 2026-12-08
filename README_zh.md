@@ -200,7 +200,7 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 
 ### 編碼 agent 集成
 
-Claude Code、Codex 與 Pi 可通過 [agent 適配器](adapters/agent/README.md)創建任務、讀取進度、覆蓋情況與發現結果。Claude Code/Codex 使用本地 stdio MCP；Pi 使用原生擴展。讀取默認啓用，任務創建與暫停/恢復需通過配置顯式開啓。適配器複用現有的已認證 API，並保持 ARTIFEX 內部 agent 與模型配置不變。
+Claude Code、Codex、Hermes 與 Pi 可通過 [agent 適配器](adapters/agent/README.md)創建任務、讀取進度、覆蓋情況與發現結果。MCP 用戶端使用控制台來源上的遠端 Streamable HTTP 端點 `/mcp`，以 ARTIFEX API 金鑰驗證（`mcp:read`，需要建立任務與暫停/恢復時再加上 `mcp:write`）；不再提供 stdio MCP 入口。適配器轉發呼叫者自己的金鑰，因此權限範圍、任務擁有權、到期與撤銷行為與 REST API 完全一致，ARTIFEX 內部 agent 與模型配置維持不變。
 
 **數據庫**（`config.json`，或用環境變量 `ARTIFEX_PG_DSN` 覆蓋）：
 
