@@ -34,6 +34,9 @@ import type {
   CompanyScopeRule,
   Conversation,
   ConversationRetest,
+  ConversationArtifact,
+  ConversationWorkspaceCleanResult,
+  ConversationWorkspaceListing,
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageGraphData,
@@ -174,6 +177,32 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 // mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
   return swt("interface.m2414");
+}
+
+// mockArtifactHtml is the demo report the mock workspace previews/downloads.
+function mockArtifactHtml(): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Assessment report</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#111">
+<h1>Assessment report</h1><p><strong>Target:</strong> demo.example · <strong>Severity:</strong> High</p>
+<h2>Summary</h2><p>This is a sample report produced by the report writer agent. It renders inside a sandboxed preview.</p>
+<h2>Remediation</h2><ol><li>Validate input on the server.</li><li>Rotate the exposed key.</li></ol>
+</body></html>`;
+}
+
+function mockArtifactPreviewUrl(): string {
+  return `data:text/html;charset=utf-8,${encodeURIComponent(mockArtifactHtml())}`;
+}
+
+// saveBlob triggers a browser download for an authenticated fetch response.
+function saveBlob(blob: Blob, name: string) {
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = name.split("/").pop() || "download";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objUrl);
 }
 
 export function sseUrl(path: string): string {
@@ -1046,6 +1075,46 @@ export const api = {
       `/conversations/${id}/messages?${q.toString()}`,
     ).then((r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, hasMore: !!r.hasMore }));
   },
+  // ---- conversation workspace: published artifacts + confined file tree ----
+  conversationArtifacts: (id: number) =>
+    get<{ artifacts: ConversationArtifact[] }>(`/conversations/${id}/artifacts`).then((r) => arr(r.artifacts)),
+  conversationWorkspace: (id: number, path = "") =>
+    get<ConversationWorkspaceListing>(`/conversations/${id}/workspace?path=${encodeURIComponent(path)}`),
+  // Preview URLs are loaded by the browser (iframe/img), so they authenticate with
+  // the session cookie; the server answers with a sandbox CSP for HTML.
+  conversationArtifactPreviewUrl: (id: number, artifactId: number) =>
+    MOCK ? mockArtifactPreviewUrl() : `/api/conversations/${id}/artifacts/${artifactId}/preview`,
+  conversationFilePreviewUrl: (id: number, path: string) =>
+    MOCK ? mockArtifactPreviewUrl() : `/api/conversations/${id}/workspace/preview?path=${encodeURIComponent(path)}`,
+  conversationFileText: async (id: number, path: string) => {
+    if (MOCK) return mockArtifactHtml();
+    const token = getToken();
+    const r = await fetch(`/api/conversations/${id}/workspace/preview?path=${encodeURIComponent(path)}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!r.ok) throw new Error(swt("interface.m2417", { p0: r.status }));
+    return r.text();
+  },
+  downloadConversationArtifact: async (id: number, artifactId: number, name: string) => {
+    if (MOCK) return saveBlob(new Blob([mockArtifactHtml()], { type: "text/html" }), name);
+    const token = getToken();
+    const r = await fetch(`/api/conversations/${id}/artifacts/${artifactId}/download`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!r.ok) throw new Error(swt("interface.m2417", { p0: r.status }));
+    return saveBlob(await r.blob(), name);
+  },
+  downloadConversationFile: async (id: number, path: string, name: string) => {
+    if (MOCK) return saveBlob(new Blob([mockArtifactHtml()], { type: "text/html" }), name);
+    const token = getToken();
+    const r = await fetch(`/api/conversations/${id}/workspace/download?path=${encodeURIComponent(path)}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!r.ok) throw new Error(swt("interface.m2417", { p0: r.status }));
+    return saveBlob(await r.blob(), name);
+  },
+  cleanConversationWorkspace: (id: number) =>
+    post<ConversationWorkspaceCleanResult>(`/conversations/${id}/workspace/clean`, {}),
   conversationMsgDetail: (id: number, seq: number) =>
     get<{ detail: string }>(`/conversations/${id}/messages/${seq}`).then((r) => r.detail ?? ""),
   sendConversationMessage: (id: number, message: string, attachments?: ChatAttachment[]) =>
