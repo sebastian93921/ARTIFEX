@@ -654,7 +654,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	if chatErr != nil {
 		finishReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)
 		if ctx.Err() == nil {
-			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: agentKey, Kind: "text", IsError: true,
 				Summary: locale.Text(locale.FromContext(ctx), "(Error: %s)", locale.ErrorMessage(locale.FromContext(ctx), chatErr)), Detail: locale.ErrorMessage(locale.FromContext(ctx), chatErr)})
 		}
 	} else {
