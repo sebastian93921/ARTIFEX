@@ -1539,7 +1539,7 @@ export default function ChatPage() {
           </ScrollArea>
             </>
           ) : (
-            <div className="flex h-full items-start justify-center p-2">
+            <div className="flex h-full items-center gap-1 overflow-x-auto p-2 md:flex-col md:overflow-visible">
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -1549,6 +1549,38 @@ export default function ChatPage() {
               >
                 <PanelLeftOpenIcon />
               </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => selectConversation(null)}
+                title={swt("interface.m0118")}
+                aria-label={swt("interface.m0118")}
+              >
+                <PlusIcon />
+              </Button>
+              <div className="text-muted-foreground flex items-center gap-1 px-1 text-xs md:flex-col md:pt-2" title={conversationCountLabel}>
+                <ListChecksIcon className="size-3.5" />
+                <span className="tabular-nums">{convs.length}</span>
+              </div>
+              {convs.some((conversation) => conversation.running) && (
+                <div
+                  className="text-muted-foreground flex items-center gap-1 px-1 text-xs md:flex-col"
+                  title={swt("interface.m0107", { p0: convs.filter((conversation) => conversation.running).length })}
+                >
+                  <Spinner className="size-3" />
+                  <span className="tabular-nums">{convs.filter((conversation) => conversation.running).length}</span>
+                </div>
+              )}
+              {selected && (
+                <div
+                  className="text-muted-foreground flex items-center gap-1 px-1 md:mt-auto md:flex-col"
+                  title={`${agentByKey.get(selected.agent_key)?.name ?? selected.agent_key} · ${selected.title}`}
+                >
+                  <Bot className="size-4" />
+                  <span className="max-w-24 truncate text-xs md:hidden">{agentByKey.get(selected.agent_key)?.name ?? selected.agent_key}</span>
+                  <span className="size-1.5 rounded-full bg-primary" />
+                </div>
+              )}
             </div>
           )}
         </div>
