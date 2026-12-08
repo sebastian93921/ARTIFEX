@@ -13,6 +13,8 @@ import {
   ListChecksIcon,
   Loader2Icon,
   MoreHorizontalIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   PaperclipIcon,
   PencilIcon,
   PinIcon,
@@ -1088,6 +1090,7 @@ export default function ChatPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false);
   const [bulkDeleting, setBulkDeleting] = React.useState(false);
   const [visibleConversationCount, setVisibleConversationCount] = React.useState(CONVERSATION_LIST_PAGE);
+  const [historyOpen, setHistoryOpen] = React.useState(false);
   // Collapsed agent groups. Hydrated from localStorage after mount (not a lazy
   // useState init) so the server and client render the same first pass.
   const [collapsedAgents, setCollapsedAgents] = React.useState<Set<string>>(() => new Set());
@@ -1368,12 +1371,32 @@ export default function ChatPage() {
       data-content-padding="false"
       className="flex h-[calc(100svh-3rem)] min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:h-[calc(100svh-4rem)] md:p-6"
     >
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
+      <div
+        className={cn(
+          "grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-3 md:grid-rows-[minmax(0,1fr)] md:gap-4",
+          historyOpen
+            ? "grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)]"
+            : "grid-rows-[3rem_minmax(0,1fr)] md:grid-cols-[3rem_minmax(0,1fr)]",
+        )}
+      >
         {/* left: conversation list */}
         <div className="bg-card flex flex-col overflow-hidden rounded-lg border">
+          {historyOpen ? (
+            <>
           <div className="flex flex-col gap-2 border-b p-2">
-            <Button size="sm" className="w-full" onClick={() => selectConversation(null)}>
-              <PlusIcon /> {swt("interface.m0118")}</Button>
+            <div className="flex items-center gap-1">
+              <Button size="sm" className="flex-1" onClick={() => selectConversation(null)}>
+                <PlusIcon /> {swt("interface.m0118")}</Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => setHistoryOpen(false)}
+                title={swt("interface.m0315")}
+                aria-label={swt("interface.m0315")}
+              >
+                <PanelLeftCloseIcon />
+              </Button>
+            </div>
             <Select
               value={agentFilter === null ? "all" : `agent:${agentFilter}`}
               onValueChange={(value) => changeAgentFilter(value === "all" ? null : value.slice(6))}
@@ -1514,6 +1537,20 @@ export default function ChatPage() {
               )}
             </div>
           </ScrollArea>
+            </>
+          ) : (
+            <div className="flex h-full items-start justify-center p-2">
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => setHistoryOpen(true)}
+                title={swt("interface.m0316")}
+                aria-label={swt("interface.m0316")}
+              >
+                <PanelLeftOpenIcon />
+              </Button>
+            </div>
+          )}
         </div>
 
         {/* right: chat view */}
