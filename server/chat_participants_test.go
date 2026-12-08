@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -221,9 +222,15 @@ func TestSingleMentionRunsOnlySelectedAgent(t *testing.T) {
 	var systemPrompt string
 	setRetestProvider(s, retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		if len(req.Messages) > 0 {
-			systemPrompt = req.Messages[0].Text()
+		var prompt strings.Builder
+		for _, message := range req.Messages {
+			for _, block := range message.Content {
+				if block.Type == llm.BlockText {
+					prompt.WriteString(block.Text)
+				}
+			}
 		}
+		systemPrompt = prompt.String()
 		return textReply("retester only")
 	}})
 	c, err := s.m.pg.CreateConversationWithParticipants("pentester", "direct assignment", nil, []string{"pentester", "retester"})
@@ -245,6 +252,36 @@ func TestSingleMentionRunsOnlySelectedAgent(t *testing.T) {
 	}
 	if !strings.Contains(systemPrompt, "vulnerability retest agent") {
 		t.Fatalf("wrong agent prompt: %.500s", systemPrompt)
+	}
+}
+
+func TestDirectAgentFailureKeepsSelectedIdentity(t *testing.T) {
+	s, _ := newRetestServer(t)
+	mustTestAgent(t, s, "pentester", "Penetration Tester")
+	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return llm.Message{}, "", llm.Usage{}, errors.New("selected agent failed")
+	}})
+	c, err := s.m.pg.CreateConversationWithParticipants("pentester", "direct failure", nil, []string{"pentester", "retester"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(c.ID) })
+	body, _ := json.Marshal(map[string]string{"message": "@[agent#retester] fail here"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/conversations/"+strconv.FormatInt(c.ID, 10)+"/messages", strings.NewReader(string(body)))
+	req.SetPathValue("id", strconv.FormatInt(c.ID, 10))
+	s.pgSendConversationMessage(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("direct failure rejected: %d %s", rec.Code, rec.Body)
+	}
+	waitRetestIdle(t, s)
+	items, _, err := s.m.pg.ConvActivityList(c.ID, 0, 1000)
+	if err != nil || len(items) == 0 {
+		t.Fatalf("activities=%v err=%v", items, err)
+	}
+	last := items[len(items)-1]
+	if last.Worker != "retester" || !last.IsError {
+		t.Fatalf("error attributed to wrong agent: %+v", last)
 	}
 }
 
