@@ -494,6 +494,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		pg.Close()
 		return nil, locale.Errorf("recover finding retests: %w", err)
 	}
+	if err := pg.RecoverConversationRetests(); err != nil {
+		pg.Close()
+		return nil, locale.Errorf("recover queued retests: %w", err)
+	}
 	if err := pg.EnsureLLMRecordsTable(); err != nil {
 		log.Printf("[llmrec] create table: %v", err)
 	}

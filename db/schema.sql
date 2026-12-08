@@ -1017,6 +1017,10 @@ ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS participants JSONB NOT NULL DEFAULT '[]';
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
+-- Child threads queued by a parent chat (sequential finding retests). Deleting
+-- the parent removes its children; the retest-delete trigger stops their runs.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS parent_conversation_id BIGINT REFERENCES conversations(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_conversations_parent ON conversations(parent_conversation_id) WHERE parent_conversation_id IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
 CREATE TRIGGER trg_conversations_upd BEFORE UPDATE ON conversations
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1195,6 +1199,31 @@ $$;
 DROP TRIGGER IF EXISTS trg_conversation_retest_delete ON conversations;
 CREATE TRIGGER trg_conversation_retest_delete BEFORE DELETE ON conversations
     FOR EACH ROW EXECUTE FUNCTION stop_deleted_conversation_retest();
+
+-- Sequential retest queues: a top-level chat thread lists finding IDs and one
+-- child retest conversation runs at a time. Queue rows exist before the retest,
+-- so the active-retest admission below still refuses a duplicate start.
+CREATE TABLE IF NOT EXISTS conversation_retest_queue (
+    id                     BIGSERIAL PRIMARY KEY,
+    parent_conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    finding_id             BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    position               INTEGER NOT NULL,
+    status                 TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed','stopped','skipped')),
+    notes                  TEXT NOT NULL DEFAULT '',
+    retest_id              BIGINT REFERENCES finding_retests(id) ON DELETE SET NULL,
+    conversation_id        BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+    error                  TEXT NOT NULL DEFAULT '',
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at             TIMESTAMPTZ,
+    finished_at            TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_retest_queue_parent ON conversation_retest_queue(parent_conversation_id, position, id);
+-- One queued/running item per finding per parent; a finished item may be queued again.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_retest_queue_active ON conversation_retest_queue(parent_conversation_id, finding_id)
+    WHERE status IN ('pending','running');
+-- Strict sequencing: at most one running child per parent, even across processes.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_retest_queue_running ON conversation_retest_queue(parent_conversation_id)
+    WHERE status='running';
 
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_evidence_version BIGINT NOT NULL DEFAULT 0;

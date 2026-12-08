@@ -2904,7 +2904,18 @@ export const en = {
   "m2902": "At most {p0} participants per conversation",
   "m2903": "Also include agents (optional, up to {p0})",
   "m2904": "The retest agent always leads a joint retest",
-  "m2905": "Search agents"
+  "m2905": "Search agents",
+  "m2906": "Skipped",
+  "m2907": "Child retests",
+  "m2908": "{p0} of {p1} done",
+  "m2909": "Open conversation",
+  "m2910": "Open finding",
+  "m2911": "Stop queue",
+  "m2912": "Stopping…",
+  "m2913": "Evidence",
+  "m2914": "Failed to stop the queue: {p0}",
+  "m2915": "Evidence preview; open the child conversation for the full text.",
+  "m2916": "Demo child retest conversation."
 };
 
 // Traditional Chinese catalog. Same keys as en; missing keys fall back to en at flatten time.
@@ -5813,5 +5824,16 @@ export const zh: Record<keyof typeof en, string> = {
   "m2902": "每個對話最多 {p0} 位參與者",
   "m2903": "同時納入 Agent（選填，最多 {p0} 位）",
   "m2904": "複測 Agent 永遠主持聯合複測",
-  "m2905": "搜尋 Agent"
+  "m2905": "搜尋 Agent",
+  "m2906": "已略過",
+  "m2907": "子複測",
+  "m2908": "已完成 {p0}／{p1}",
+  "m2909": "開啟對話",
+  "m2910": "開啟漏洞",
+  "m2911": "停止佇列",
+  "m2912": "正在停止…",
+  "m2913": "證據",
+  "m2914": "停止佇列失敗：{p0}",
+  "m2915": "證據為預覽；開啟子對話可查看完整內容。",
+  "m2916": "示範子複測對話。"
 };

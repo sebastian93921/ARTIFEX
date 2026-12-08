@@ -18,6 +18,7 @@ import type {
   Company,
   CompanyScopeRule,
   Conversation,
+  ConversationRetest,
   EvidenceBodyPreview,
   FindingRetest,
   FindingTraffic,
@@ -52,6 +53,89 @@ const mockTaskCategories = cloneDemoFixture(D.taskCategories);
 const mockConversations = cloneDemoFixture(D.conversations);
 const mockRetests: FindingRetest[] = [];
 const mockRetestMessages: Record<number, Activity[]> = {};
+// Sequential child retest queues keyed by parent conversation id (chat page).
+const mockConversationRetests: Record<number, ConversationRetest[]> = {};
+
+// seedMockConversationRetests gives the demo chat one queue in mixed states so
+// the child-retest panel is visible without running a real retest.
+function seedMockConversationRetests(conversationID: number): ConversationRetest[] {
+  if (conversationID !== 1) return [];
+  let items = mockConversationRetests[conversationID];
+  if (items) return items;
+  const now = new Date().toISOString();
+  const firstChild = mockConversations.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+  const secondChild = firstChild + 1;
+  for (const [id, title] of [
+    [firstChild, "Retest demo · SQL injection"],
+    [secondChild, "Retest demo · access control"],
+  ] as const) {
+    mockConversations.unshift({
+      id,
+      agent_key: "retester",
+      title,
+      parent_conversation_id: conversationID,
+      pinned: false,
+      created_at: now,
+      updated_at: now,
+    });
+  }
+  mockRetestMessages[firstChild] = [
+    {
+      seq: 1,
+      worker: "retester",
+      ts: now,
+      kind: "text",
+      summary: swt("interface.m2916"),
+      detail: swt("interface.m2916"),
+    },
+  ];
+  items = [
+    {
+      id: 1,
+      parent_conversation_id: conversationID,
+      finding_id: "f-1",
+      finding_title: "SQL Injection",
+      finding_severity: "high",
+      position: 1,
+      status: "completed",
+      verdict: "reproduced",
+      summary: "Payload still reaches the same query path; the response time confirms the injection.",
+      evidence: "Reproduced the original request; response delay matched the injected condition.",
+      evidence_truncated: false,
+      created_at: now,
+      started_at: now,
+      finished_at: now,
+      conversation_id: firstChild,
+      retest_id: 1,
+    },
+    {
+      id: 2,
+      parent_conversation_id: conversationID,
+      finding_id: "f-2",
+      finding_title: "Broken access control",
+      finding_severity: "medium",
+      position: 2,
+      status: "running",
+      notes: "Check the export endpoint with the same low-privilege account.",
+      created_at: now,
+      started_at: now,
+      conversation_id: secondChild,
+      retest_id: 2,
+    },
+    {
+      id: 3,
+      parent_conversation_id: conversationID,
+      finding_id: "f-3",
+      finding_title: "Reflected cross-site scripting",
+      finding_severity: "low",
+      position: 3,
+      status: "pending",
+      created_at: now,
+    },
+  ];
+  mockConversationRetests[conversationID] = items;
+  return items;
+}
 
 // Linked finding traffic evidence.
 // Backend stores independent request/response evidence snapshots, displayed by FindingTrafficPanel.
@@ -2375,6 +2459,23 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "conversations" && seg[2] === "stop") {
     stopMockRetest(Number(seg[1]));
     return { status: "stopped" };
+  }
+  if (seg[0] === "conversations" && seg[2] === "retests" && seg[3] === "stop" && m === "POST") {
+    let stopped = 0;
+    let running = 0;
+    for (const item of seedMockConversationRetests(Number(seg[1]))) {
+      if (item.status === "pending") {
+        item.status = "stopped";
+        stopped += 1;
+      } else if (item.status === "running") {
+        item.status = "stopped";
+        running += 1;
+      }
+    }
+    return { stopped, running };
+  }
+  if (seg[0] === "conversations" && seg[2] === "retests" && seg.length === 3 && m === "GET") {
+    return { retests: cloneDemoFixture(seedMockConversationRetests(Number(seg[1]))) };
   }
 
   // ── tools ──
