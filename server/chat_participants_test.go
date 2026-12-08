@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
+	"github.com/sebastianmkk/artifex/agent"
 	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/locale"
 )
@@ -219,18 +220,15 @@ func TestSingleMentionRunsOnlySelectedAgent(t *testing.T) {
 	s, _ := newRetestServer(t)
 	mustTestAgent(t, s, "pentester", "Penetration Tester")
 	var calls int
-	var systemPrompt string
+	var resolvedKeys []string
+	oldPrompt := agent.PromptOverride
+	agent.PromptOverride = func(key string) (string, bool) {
+		resolvedKeys = append(resolvedKeys, key)
+		return "direct test prompt", true
+	}
+	t.Cleanup(func() { agent.PromptOverride = oldPrompt })
 	setRetestProvider(s, retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		var prompt strings.Builder
-		for _, message := range req.Messages {
-			for _, block := range message.Content {
-				if block.Type == llm.BlockText {
-					prompt.WriteString(block.Text)
-				}
-			}
-		}
-		systemPrompt = prompt.String()
 		return textReply("retester only")
 	}})
 	c, err := s.m.pg.CreateConversationWithParticipants("pentester", "direct assignment", nil, []string{"pentester", "retester"})
@@ -250,8 +248,8 @@ func TestSingleMentionRunsOnlySelectedAgent(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("calls=%d; a single mention must run only the selected agent", calls)
 	}
-	if !strings.Contains(systemPrompt, "vulnerability retest agent") {
-		t.Fatalf("wrong agent prompt: %.500s", systemPrompt)
+	if len(resolvedKeys) != 1 || resolvedKeys[0] != "retester" {
+		t.Fatalf("resolved agents=%v; want only retester", resolvedKeys)
 	}
 }
 
