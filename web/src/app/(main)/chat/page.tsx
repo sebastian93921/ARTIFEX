@@ -411,9 +411,6 @@ function DraftChat({
   const mentioned = React.useMemo(() => parseAgentMentions(input, agents).slice(0, MAX_CONVERSATION_PARTICIPANTS), [input, agents]);
   const joint = mentioned.length >= 2;
   const primaryKey = mentioned[0] ?? agentKey;
-  const participantNames = mentioned
-    .map((key) => agents.find((a) => a.key === key)?.name ?? key)
-    .join(" · ");
 
   async function send() {
     const msg = input.trim();
@@ -493,12 +490,6 @@ function DraftChat({
         onPickFiles={pickFiles}
         uploading={uploading}
       />
-      {joint && (
-        <p className="text-muted-foreground px-4 pb-1 text-xs" title={swt("interface.m2898")}>
-          {swt("interface.m2897", { p0: participantNames })}
-          {mentioned.length >= MAX_CONVERSATION_PARTICIPANTS && ` · ${swt("interface.m2902", { p0: MAX_CONVERSATION_PARTICIPANTS })}`}
-        </p>
-      )}
       <LLMProfileRow
         profiles={profiles}
         selected={llmProfileId}
