@@ -878,6 +878,7 @@ function ChatView({
         onPickFiles={pickFiles}
         onRemoveAttachment={(path) => setAttachments((p) => p.filter((x) => x.path !== path))}
         uploading={uploading}
+        agents={agents.filter((a) => !a.builtin || a.role === "assistant")}
       />
       <LLMProfileRow
         profiles={profiles}

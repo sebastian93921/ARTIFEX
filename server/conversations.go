@@ -437,9 +437,8 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	msg := strings.TrimSpace(req.Message)
-	// Preserve the user's visible message, but send only the request text to the
-	// agents. A joint thread still rejects mentions outside its fixed roster.
-	agentText, err := s.stripAgentMentions(pg, msg, c.AgentKey, c.Participants, locale.FromContext(r.Context()))
+	// Preserve visible tags, and let newly mentioned agents join this chat.
+	participants, agentText, participantsChanged, err := s.participantsForMessage(pg, c, msg, locale.FromContext(r.Context()))
 	if err != nil {
 		writeChatParticipantsError(w, err)
 		return
@@ -470,6 +469,16 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	}
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
+	if participantsChanged {
+		if err := pg.UpdateConversationParticipants(c.ID, participants); err != nil {
+			s.chatMu.Lock()
+			delete(s.chatBusy, busyKey)
+			s.chatMu.Unlock()
+			writeError(w, 500, err)
+			return
+		}
+		c.Participants = participants
+	}
 
 	// persist + float the human turn; auto-title the thread from the first message.
 	// Worker is the agent key (not "user") so the transcript stays a single lane

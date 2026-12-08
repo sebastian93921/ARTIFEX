@@ -152,6 +152,12 @@ WHERE id=$1 RETURNING `+convCols, c.ID, llmProfileID))
 	return &c, nil
 }
 
+// UpdateConversationParticipants persists agents added through chat mentions.
+func (d *DB) UpdateConversationParticipants(id int64, participants []string) error {
+	_, err := d.Exec(`UPDATE conversations SET participants=$2::jsonb WHERE id=$1`, id, participantsJSON(participants))
+	return err
+}
+
 // UpdateConversationProfile sets (or clears) the LLM profile override for a conversation.
 func (d *DB) UpdateConversationProfile(id int64, llmProfileID *int64) error {
 	tx, err := d.Begin()

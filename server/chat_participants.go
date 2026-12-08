@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -242,6 +243,50 @@ func (s *Server) stripAgentMentions(pg *db.DB, message string, conversationAgent
 		}
 	}
 	return stripped, nil
+}
+
+// participantsForMessage resolves agent tokens without changing the visible user
+// message. New agents may join a top-level chat until it has three participants;
+// retest threads and child conversations keep their original roster.
+func (s *Server) participantsForMessage(pg *db.DB, c *db.Conversation, message string, lang locale.Lang) ([]string, string, bool, error) {
+	registry, err := s.chatAgentRegistry(pg)
+	if err != nil {
+		return nil, "", false, err
+	}
+	refs, agentText := resolveChatAgentMentions(message, registry)
+	if len(refs) == 0 {
+		return c.Participants, agentText, false, nil
+	}
+	current := c.Participants
+	if len(current) == 0 {
+		current = []string{c.AgentKey}
+	}
+	next := append([]string(nil), current...)
+	changed := false
+	for _, ref := range refs {
+		if containsString(next, ref.Key) {
+			continue
+		}
+		if c.ParentConversationID != nil {
+			return nil, "", false, invalidParticipantf("Participants are fixed in a child conversation")
+		}
+		r, err := pg.FindingRetestForConversation(context.Background(), c.ID)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if r != nil {
+			return nil, "", false, invalidParticipantf("Participants are fixed when a retest starts; start a new retest to include %s", ref.Name)
+		}
+		if len(next) >= maxChatParticipants {
+			return nil, "", false, invalidParticipantf("A joint conversation supports at most %d agents", maxChatParticipants)
+		}
+		next = append(next, ref.Key)
+		changed = true
+	}
+	if len(next) < minChatParticipants {
+		return c.Participants, agentText, false, nil
+	}
+	return next, agentText, changed, nil
 }
 
 // writeChatParticipantsError maps participant validation failures to 400 and

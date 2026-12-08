@@ -171,10 +171,11 @@ func TestCreateConversationRejectsInvalidParticipants(t *testing.T) {
 	}
 }
 
-func TestJointConversationRejectsForeignAgentMention(t *testing.T) {
+func TestJointConversationAddsParticipantAndPreservesTags(t *testing.T) {
 	s, _ := newRetestServer(t)
 	mustTestAgent(t, s, "pentester", "Penetration Tester")
 	mustTestAgent(t, s, "analyst", "Evidence Analyst")
+	mustTestAgent(t, s, "fourth", "Fourth Agent")
 	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("ok")}}, "end_turn", llm.Usage{}, nil
 	}})
@@ -193,19 +194,49 @@ func TestJointConversationRejectsForeignAgentMention(t *testing.T) {
 		return rec
 	}
 
-	if rec := send("@[agent#analyst] check this"); rec.Code != http.StatusBadRequest {
-		t.Fatalf("foreign mention accepted: %d %s", rec.Code, rec.Body)
-	}
-	if rec := send("@[agent#pentester] check this"); rec.Code != http.StatusAccepted {
-		t.Fatalf("participant mention rejected: %d %s", rec.Code, rec.Body)
+	if rec := send("@[agent#analyst] check this"); rec.Code != http.StatusAccepted {
+		t.Fatalf("new participant rejected: %d %s", rec.Code, rec.Body)
 	}
 	waitRetestIdle(t, s)
+	reloaded, err := s.m.pg.GetConversation(c.ID)
+	if err != nil || strings.Join(reloaded.Participants, ",") != "pentester,retester,analyst" {
+		t.Fatalf("participants=%v err=%v", reloaded.Participants, err)
+	}
 	items, _, err := s.m.pg.ConvActivityList(c.ID, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) == 0 || items[0].Summary != "@[agent#pentester] check this" {
+	if len(items) == 0 || items[0].Summary != "@[agent#analyst] check this" {
 		t.Fatalf("stored user turn must preserve visible agent tags: %+v", items)
+	}
+	if rec := send("@[agent#fourth] too many"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("fourth participant accepted: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSingleAgentConversationCanAddSecondParticipant(t *testing.T) {
+	s, _ := newRetestServer(t)
+	mustTestAgent(t, s, "pentester", "Penetration Tester")
+	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("ok")}}, "end_turn", llm.Usage{}, nil
+	}})
+	c, err := s.m.pg.CreateConversation("retester", "single", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(c.ID) })
+	body, _ := json.Marshal(map[string]string{"message": "@[agent#pentester] join this review"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/conversations/"+strconv.FormatInt(c.ID, 10)+"/messages", strings.NewReader(string(body)))
+	req.SetPathValue("id", strconv.FormatInt(c.ID, 10))
+	s.pgSendConversationMessage(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("second participant rejected: %d %s", rec.Code, rec.Body)
+	}
+	waitRetestIdle(t, s)
+	reloaded, err := s.m.pg.GetConversation(c.ID)
+	if err != nil || strings.Join(reloaded.Participants, ",") != "retester,pentester" {
+		t.Fatalf("participants=%v err=%v", reloaded.Participants, err)
 	}
 }
 
