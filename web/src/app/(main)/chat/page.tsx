@@ -67,7 +67,13 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
-import { type AgentMentionOption, parseAgentMentions } from "@/lib/chat-mentions";
+import {
+  AMBIGUOUS_AGENT_MENTION_MESSAGE,
+  type AgentMentionOption,
+  MAX_CHAT_PARTICIPANTS,
+  draftParticipantIssue,
+  scanAgentMentions,
+} from "@/lib/chat-mentions";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
@@ -102,8 +108,6 @@ function fmtDuration(ms: number): string {
 // then one more page each time the user scrolls to the top. Kept modest so a long
 // thread stays snappy (only ~a page of rows is in the DOM until you scroll up).
 const HISTORY_PAGE = 200;
-// MAX_CONVERSATION_PARTICIPANTS mirrors the server's joint-conversation bound.
-const MAX_CONVERSATION_PARTICIPANTS = 3;
 const CONVERSATION_LIST_PAGE = 100;
 
 // Which agent groups the user has collapsed in the left rail. Persisted so the
@@ -417,13 +421,25 @@ function DraftChat({
   const agent = agents.find((a) => a.key === agentKey);
   // Mentioned agents turn the draft into a joint conversation; the first mention
   // is the primary agent and the server caps the list at three participants.
-  const mentioned = React.useMemo(() => parseAgentMentions(input, agents).slice(0, MAX_CONVERSATION_PARTICIPANTS), [input, agents]);
+  const mentionScan = React.useMemo(() => scanAgentMentions(input, agents), [input, agents]);
+  const mentioned = mentionScan.keys;
   const joint = mentioned.length >= 2;
   const primaryKey = mentioned[0] ?? agentKey;
+  // Validate the whole roster before createConversation: a rejected draft must
+  // not leave an empty conversation behind. Ambiguous names never resolve to the
+  // first agent, and the explicit agent#key form remains valid.
+  const participantIssue = draftParticipantIssue(mentionScan);
+  let participantError = "";
+  if (participantIssue === "ambiguous") participantError = AMBIGUOUS_AGENT_MENTION_MESSAGE;
+  else if (participantIssue === "too_many") participantError = swt("interface.m2902", { p0: MAX_CHAT_PARTICIPANTS });
 
   async function send() {
     const msg = input.trim();
     if (!msg || !primaryKey || sending) return;
+    if (participantError) {
+      toast.error(participantError);
+      return;
+    }
     setSending(true);
     try {
       const c = await api.createConversation(primaryKey, "", llmProfileId, joint ? mentioned : undefined);
@@ -442,6 +458,10 @@ function DraftChat({
   // the ChatGPT-style lazy-create flow.
   async function pickFiles(files: File[]) {
     if (files.length === 0 || !primaryKey || uploading || sending) return;
+    if (participantError) {
+      toast.error(participantError);
+      return;
+    }
     setUploading(true);
     try {
       const c = await api.createConversation(primaryKey, "", llmProfileId, joint ? mentioned : undefined);
@@ -752,6 +772,10 @@ function ChatView({
     return { i: I, o: O, cr: CR, turns, any: I + O + CR > 0 };
   }, [swLocale, messages]);
 
+  // Newest loaded step, used by the child-retests panel to detect a batch queued
+  // after its own list had already settled.
+  const activityRevision = messages.length > 0 ? messages[messages.length - 1].seq : 0;
+
   // pickFiles uploads into this conversation's session dir (sessions/conv-<id>/
   // uploads/) and queues the returned metadata to send with the next message.
   async function pickFiles(files: File[]) {
@@ -860,7 +884,11 @@ function ChatView({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ChainAnalysisPanel conversationId={conv.id} />
 
-      <ChildRetestsPanel conversationId={conv.id} onOpenConversation={onOpenConversation} />
+      <ChildRetestsPanel
+        conversationId={conv.id}
+        activityRevision={activityRevision}
+        onOpenConversation={onOpenConversation}
+      />
 
       <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
 

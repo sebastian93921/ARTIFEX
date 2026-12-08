@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   childRetestConversationHref,
   childRetestCounts,
+  childRetestEffectiveStatus,
   childRetestEvidence,
   childRetestFindingHref,
   childRetestIsActive,
   childRetestLabel,
   childRetestOrder,
+  childRetestPollStep,
   childRetestProgress,
   childRetestSignature,
   childRetestTone,
@@ -134,4 +137,92 @@ test("signatures only change when visible state changes", () => {
   assert.equal(childRetestSignature(same), childRetestSignature(items), "summary edits alone do not force a refetch loop");
   const advanced = [item({ id: 1, status: "completed", verdict: "reproduced" }), item({ id: 2, status: "running", position: 2 })];
   assert.notEqual(childRetestSignature(advanced), childRetestSignature(items));
+});
+
+test("skipped rows linked to an active retest stay active until the linked retest settles", () => {
+  const linkedPending = item({ id: 1, status: "skipped", retest_status: "pending" });
+  const linkedRunning = item({ id: 2, status: "skipped", linked_status: "running", position: 2 });
+  assert.equal(childRetestEffectiveStatus(linkedPending), "pending");
+  assert.equal(childRetestEffectiveStatus(linkedRunning), "running");
+  assert.equal(
+    childRetestEffectiveStatus(item({ status: "skipped", retest_status: "running", linked_status: "pending" })),
+    "running",
+    "the backend retest_status wins over the alias",
+  );
+  assert.equal(childRetestIsActive(linkedPending), true, "a linked pending retest is not terminal");
+  assert.equal(childRetestIsActive(linkedRunning), true);
+  const activeCounts = childRetestCounts([linkedPending, linkedRunning]);
+  assert.deepEqual([activeCounts.active, activeCounts.skipped, activeCounts.done], [2, 0, 0]);
+  assert.equal(childRetestLabel(linkedPending), "pending", "the row displays the linked active state");
+  assert.equal(childRetestTone(linkedRunning), "default");
+  assert.equal(childRetestProgress([linkedPending, linkedRunning]).percent, 0);
+
+  const settled = item({
+    id: 3,
+    status: "skipped",
+    position: 3,
+    retest_status: "completed",
+    verdict: "reproduced",
+    evidence: "proof",
+  });
+  assert.equal(childRetestEffectiveStatus(settled), "completed");
+  assert.equal(childRetestIsActive(settled), false, "the linked verdict is terminal");
+  assert.equal(childRetestLabel(settled), "reproduced", "the row settles with the linked verdict");
+  assert.deepEqual(childRetestEvidence(settled), { text: "proof", truncated: false });
+  const settledCounts = childRetestCounts([settled]);
+  assert.deepEqual([settledCounts.completed, settledCounts.reproduced, settledCounts.done], [1, 1, 1]);
+  assert.equal(
+    childRetestEffectiveStatus(item({ status: "completed", verdict: "fixed", linked_status: "pending" })),
+    "completed",
+    "linked status only overrides a skipped queue row",
+  );
+});
+
+test("polling re-arms through unchanged active responses and wakes on a new activity revision", () => {
+  const active = [item({ id: 1, status: "running" }), item({ id: 2, status: "pending", position: 2 })];
+  assert.deepEqual(childRetestPollStep({ items: active, activityRevision: 7, observedRevision: 7 }), {
+    reload: true,
+    reschedule: true,
+  }, "an identical active response still keeps the interval armed");
+  assert.deepEqual(
+    childRetestPollStep({ items: active, activityRevision: 8, observedRevision: 7 }),
+    { reload: true, reschedule: true },
+  );
+  const linked = [item({ id: 3, status: "skipped", retest_status: "running" })];
+  assert.deepEqual(
+    childRetestPollStep({ items: linked, activityRevision: 7, observedRevision: 7 }),
+    { reload: true, reschedule: true },
+    "a linked active row keeps polling",
+  );
+
+  const settled = [item({ id: 1, status: "completed", verdict: "reproduced" })];
+  assert.deepEqual(
+    childRetestPollStep({ items: settled, activityRevision: 7, observedRevision: 7 }),
+    { reload: false, reschedule: false },
+    "terminal rows stop polling",
+  );
+  assert.deepEqual(
+    childRetestPollStep({ items: settled, activityRevision: 8, observedRevision: 7 }),
+    { reload: true, reschedule: false },
+    "a completed panel discovers a later batch",
+  );
+  assert.deepEqual(
+    childRetestPollStep({ items: [], activityRevision: 8, observedRevision: 7 }),
+    { reload: true, reschedule: false },
+    "an empty panel discovers a later batch",
+  );
+});
+
+test("the panel polls recursively and reads an activity revision instead of a status signature", () => {
+  const source = readFileSync(new URL("../components/child-retests-panel.tsx", import.meta.url), "utf8");
+  assert.match(source, /activityRevision/);
+  assert.match(source, /childRetestPollStep/, "the poll loop uses the tested decision helper");
+  assert.match(source, /setTimeout\(\(\) => void tick\(\), POLL_MS\)/, "the next poll is re-armed from inside the tick");
+  assert.doesNotMatch(source, /childRetestSignature/, "polling no longer stops when the signature is unchanged");
+  const page = readFileSync(new URL("../app/(main)/chat/page.tsx", import.meta.url), "utf8");
+  assert.match(
+    page,
+    /<ChildRetestsPanel[\s\S]{0,200}activityRevision=\{activityRevision\}/,
+    "the chat page passes its newest loaded step to the panel",
+  );
 });

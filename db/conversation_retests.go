@@ -18,28 +18,31 @@ const MaxQueuedFindingRetests = 5
 // an active retest already exists for the finding. Verdict/summary/evidence are
 // read from the linked finding_retests row; the queue row owns scheduling state.
 type ConversationRetest struct {
-	ID                   int64      `json:"id"`
-	ParentConversationID int64      `json:"parent_conversation_id"`
-	FindingID            int64      `json:"finding_id,string"`
-	FindingTitle         string     `json:"finding_title,omitempty"`
-	FindingSeverity      string     `json:"finding_severity,omitempty"`
-	Position             int        `json:"position"`
-	Status               string     `json:"status"`
-	Verdict              string     `json:"verdict,omitempty"`
-	Notes                string     `json:"notes,omitempty"`
-	Summary              string     `json:"summary,omitempty"`
-	Evidence             string     `json:"evidence,omitempty"`
-	Error                string     `json:"error,omitempty"`
-	RetestID             *int64     `json:"retest_id,omitempty"`
-	ConversationID       *int64     `json:"conversation_id,omitempty"`
-	CreatedAt            time.Time  `json:"created_at"`
-	StartedAt            *time.Time `json:"started_at,omitempty"`
-	FinishedAt           *time.Time `json:"finished_at,omitempty"`
+	ID                   int64  `json:"id"`
+	ParentConversationID int64  `json:"parent_conversation_id"`
+	FindingID            int64  `json:"finding_id,string"`
+	FindingTitle         string `json:"finding_title,omitempty"`
+	FindingSeverity      string `json:"finding_severity,omitempty"`
+	Position             int    `json:"position"`
+	Status               string `json:"status"`
+	// RetestStatus is the linked finding_retests row status. A skipped queue
+	// item is terminal, but its linked retest may still be pending/running.
+	RetestStatus   string     `json:"retest_status,omitempty"`
+	Verdict        string     `json:"verdict,omitempty"`
+	Notes          string     `json:"notes,omitempty"`
+	Summary        string     `json:"summary,omitempty"`
+	Evidence       string     `json:"evidence,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	RetestID       *int64     `json:"retest_id,omitempty"`
+	ConversationID *int64     `json:"conversation_id,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
 }
 
 const queuedRetestCols = `q.id, q.parent_conversation_id, q.finding_id,
 	COALESCE(NULLIF(f.name,''), f.vulnclass, ''), f.severity,
-	q.position, q.status, COALESCE(r.verdict,''), q.notes, COALESCE(r.summary,''),
+	q.position, q.status, COALESCE(r.status,''), COALESCE(r.verdict,''), q.notes, COALESCE(r.summary,''),
 	COALESCE(r.evidence,''), q.error, q.retest_id, q.conversation_id,
 	q.created_at, q.started_at, q.finished_at`
 
@@ -50,7 +53,7 @@ const queuedRetestFrom = ` FROM conversation_retest_queue q
 func scanQueuedRetest(row interface{ Scan(...any) error }) (*ConversationRetest, error) {
 	var r ConversationRetest
 	err := row.Scan(&r.ID, &r.ParentConversationID, &r.FindingID, &r.FindingTitle, &r.FindingSeverity,
-		&r.Position, &r.Status, &r.Verdict, &r.Notes, &r.Summary, &r.Evidence, &r.Error,
+		&r.Position, &r.Status, &r.RetestStatus, &r.Verdict, &r.Notes, &r.Summary, &r.Evidence, &r.Error,
 		&r.RetestID, &r.ConversationID, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -222,49 +225,65 @@ func (d *DB) ConversationRetestStatus(id int64) (string, error) {
 
 // LinkConversationRetest records the child retest and conversation created for
 // a claimed queue item. A skipped item links the already-active retest instead.
-func (d *DB) LinkConversationRetest(id, retestID int64, conversationID *int64) error {
-	_, err := d.Exec(`UPDATE conversation_retest_queue SET retest_id=$2, conversation_id=$3 WHERE id=$1`, id, retestID, conversationID)
-	return err
+// The update is conditional on the row still running so a stop that won in the
+// meantime does not gain links to work it cancelled; the caller then seals the
+// child it created itself.
+func (d *DB) LinkConversationRetest(id, retestID int64, conversationID *int64) (bool, error) {
+	res, err := d.Exec(`UPDATE conversation_retest_queue SET retest_id=$2, conversation_id=$3
+		WHERE id=$1 AND status='running'`, id, retestID, conversationID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // FinishConversationRetest seals a queue item with the retest outcome. Terminal
 // items release the queue slot; the status constraint rejects anything else.
+// The update is conditional so a stop (or any earlier terminal write) wins over
+// a late outcome from a runner that was cancelled mid-turn.
 func (d *DB) FinishConversationRetest(id int64, status, reason string) error {
 	switch status {
 	case "completed", "failed", "stopped", "skipped":
 	default:
 		return locale.NewError("invalid terminal queued retest status")
 	}
-	_, err := d.Exec(`UPDATE conversation_retest_queue SET status=$2, error=$3, finished_at=now() WHERE id=$1`, id, status, reason)
+	_, err := d.Exec(`UPDATE conversation_retest_queue SET status=$2, error=$3, finished_at=now()
+		WHERE id=$1 AND status IN ('pending','running')`, id, status, reason)
 	return err
 }
 
-// StopQueuedConversationRetests stops every pending item for a parent and returns
-// the conversation IDs of running children so the caller can abort their runs.
-func (d *DB) StopQueuedConversationRetests(ctx context.Context, parentID int64, reason string) (pending int64, running []int64, err error) {
-	res, err := d.ExecContext(ctx, `UPDATE conversation_retest_queue SET status='stopped', error=$2, finished_at=now()
-		WHERE parent_conversation_id=$1 AND status='pending'`, parentID, reason)
+// StopQueuedConversationRetests stops every pending and running item for a
+// parent. A claimed-but-unlinked item has no child conversation yet, so it is
+// counted in running but contributes nothing to cancel; the creation path
+// re-checks the row under lock and refuses to start after the stop. Run in one
+// statement so a pending row claimed concurrently cannot escape the stop.
+func (d *DB) StopQueuedConversationRetests(ctx context.Context, parentID int64, reason string) (pending, running int64, conversations []int64, err error) {
+	rows, err := d.QueryContext(ctx, `UPDATE conversation_retest_queue
+		SET status='stopped', error=$2, finished_at=now()
+		WHERE parent_conversation_id=$1 AND status IN ('pending','running')
+		RETURNING id, conversation_id, (started_at IS NOT NULL)`, parentID, reason)
 	if err != nil {
-		return 0, nil, err
-	}
-	pending, err = res.RowsAffected()
-	if err != nil {
-		return 0, nil, err
-	}
-	rows, err := d.QueryContext(ctx, `SELECT conversation_id FROM conversation_retest_queue
-		WHERE parent_conversation_id=$1 AND status='running' AND conversation_id IS NOT NULL`, parentID)
-	if err != nil {
-		return pending, nil, err
+		return 0, 0, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return pending, nil, err
+		var conversationID *int64
+		var claimed bool
+		if err := rows.Scan(&id, &conversationID, &claimed); err != nil {
+			return pending, running, nil, err
 		}
-		running = append(running, id)
+		if !claimed {
+			pending++
+			continue
+		}
+		running++
+		if conversationID != nil {
+			conversations = append(conversations, *conversationID)
+		}
 	}
-	return pending, running, rows.Err()
+	return pending, running, conversations, rows.Err()
 }
 
 // ChildConversationIDs lists the child threads queued under a parent, so deleting

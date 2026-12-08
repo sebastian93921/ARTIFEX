@@ -938,9 +938,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/artifacts", s.listConversationArtifacts)
 	mux.HandleFunc("GET /api/conversations/{id}/artifacts/{aid}/download", s.downloadConversationArtifact)
 	mux.HandleFunc("GET /api/conversations/{id}/artifacts/{aid}/preview", s.previewConversationArtifact)
+	mux.HandleFunc("POST /api/conversations/{id}/artifacts/{aid}/preview-ticket", s.mintConversationArtifactPreviewTicket)
 	mux.HandleFunc("GET /api/conversations/{id}/workspace", s.listConversationWorkspace)
 	mux.HandleFunc("GET /api/conversations/{id}/workspace/download", s.downloadConversationWorkspaceFile)
 	mux.HandleFunc("GET /api/conversations/{id}/workspace/preview", s.previewConversationWorkspaceFile)
+	mux.HandleFunc("POST /api/conversations/{id}/workspace/preview-ticket", s.mintConversationWorkspacePreviewTicket)
 	mux.HandleFunc("POST /api/conversations/{id}/workspace/clean", s.cleanConversationWorkspace)
 
 	mux.HandleFunc("GET /api/agents", s.pgListAgents)

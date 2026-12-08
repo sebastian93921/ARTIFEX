@@ -866,6 +866,12 @@ export interface ConversationRetest {
   finding_severity?: string;
   position: number;
   status: ConversationRetestStatus;
+  // Skipped rows only: the state of the retest this queue row was deduplicated
+  // onto. While it is pending/running the row is still active and later settles
+  // with that retest's verdict/evidence. `retest_status` is the backend JSON
+  // field; `linked_status` is accepted as the equivalent alias.
+  retest_status?: ConversationRetestStatus;
+  linked_status?: ConversationRetestStatus;
   verdict?: ConversationRetestVerdict;
   notes?: string;
   summary?: string;

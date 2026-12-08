@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { ArrowRightIcon, FileTextIcon } from "lucide-react";
+import { toast } from "sonner";
 
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +18,7 @@ import {
   chainReportPath,
   chainResultCounts,
 } from "@/lib/chain-analysis";
+import { openPreviewTicket } from "@/lib/conversation-workspace";
 import type { ChainAnalysis, ChainLinkStatus } from "@/lib/types";
 
 const STATUS_LABEL_KEY: Record<string, MessageKey> = {
@@ -60,6 +62,22 @@ export function ChainResultView({
   const result = analysis.result;
   const counts = chainResultCounts(result);
   const reportPath = chainReportPath(analysis);
+  const conversationId = analysis.conversation_id;
+  const [openingReport, setOpeningReport] = React.useState(false);
+
+  // The preview URL is a short-lived ticket, so it is acquired on click and
+  // only then handed to a new page. Failures surface as a toast.
+  async function openReport() {
+    if (conversationId == null || !reportPath || openingReport) return;
+    setOpeningReport(true);
+    try {
+      await openPreviewTicket(() => api.conversationFilePreviewUrl(conversationId, reportPath));
+    } catch (e) {
+      toast.error(swt("interface.m1114", { p0: (e as Error).message }));
+    } finally {
+      setOpeningReport(false);
+    }
+  }
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -164,16 +182,16 @@ export function ChainResultView({
             </div>
           ) : null}
 
-          {reportPath && analysis.conversation_id != null ? (
-            <a
-              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-              href={api.conversationFilePreviewUrl(analysis.conversation_id, reportPath)}
-              target="_blank"
-              rel="noreferrer"
+          {reportPath && conversationId != null ? (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 self-start text-xs text-primary hover:underline disabled:opacity-60"
+              onClick={() => void openReport()}
+              disabled={openingReport}
             >
               <FileTextIcon className="size-3.5" />
               {swt("interface.m2986")}
-            </a>
+            </button>
           ) : null}
         </>
       ) : null}

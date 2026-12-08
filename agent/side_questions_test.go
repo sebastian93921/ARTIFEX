@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sebastianmkk/artifex/db"
-	"github.com/sebastianmkk/artifex/sidequestion"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/sidequestion"
 )
 
 type sideAgentProvider struct {
@@ -53,6 +53,39 @@ func (p *sideAgentProvider) Complete(_ context.Context, req llm.CompletionReques
 		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "fixture-read", Name: "Read", Input: input}}}, "tool_use", llm.Usage{}, nil
 	}
 	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("main finished")}}, "end_turn", llm.Usage{}, nil
+}
+
+func TestSideCaptureParsesParticipantSession(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "asset.txt")
+	if err := os.WriteFile(file, []byte("participant-capture-result"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &sideAgentProvider{path: file}
+	bound := sidequestion.Bind(p, sidequestion.Model{Model: "fixture", Streaming: false})
+	chat := NewChatAgent(bound, "fixture", dir, transcript.NewStore(filepath.Join(dir, "transcripts")), 100000)
+	chat.SetNonStreaming(func() bool { return true })
+	var snapshots []sidequestion.Snapshot
+	ctx := sidequestion.WithPublisher(t.Context(), func(s sidequestion.Snapshot) { snapshots = append(snapshots, s) })
+
+	if _, err := chat.Chat(ctx, "analyst", "conv-321-p-analyst", "Read the local fixture", 5, time.Minute, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) == 0 {
+		t.Fatal("participant session did not capture a side checkpoint")
+	}
+	if got := snapshots[len(snapshots)-1].Parent.ConversationID; got != 321 {
+		t.Fatalf("conversation id = %d, want 321 for a participant session", got)
+	}
+
+	// A malformed suffix must not be guessed into a conversation scope.
+	snapshots = nil
+	if _, err := chat.Chat(ctx, "analyst", "conv-321-p-", "Read again", 5, time.Minute, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) != 0 {
+		t.Fatalf("malformed session captured under conversation %d", snapshots[len(snapshots)-1].Parent.ConversationID)
+	}
 }
 
 func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) {

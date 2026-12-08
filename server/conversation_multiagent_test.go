@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -326,5 +327,63 @@ func TestJointRetestRequiresRetesterParticipant(t *testing.T) {
 	w := retestRequest(s.startFindingRetest, "POST", fid, `{"participants":["analyst","pentester"]}`)
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "retest agent") {
 		t.Fatalf("code=%d body=%s", w.Code, w.Body)
+	}
+}
+
+// A thread that already has a single-agent transcript continues that history
+// when it becomes joint: the primary participant resumes the legacy conv-<id>
+// session instead of forking a per-participant one. Other participants stay
+// isolated in their own sessions.
+func TestJointPrimaryResumesLegacyTranscript(t *testing.T) {
+	s, _ := newRetestServer(t)
+	mustTestAgent(t, s, "alpha", "Alpha Agent")
+	mustTestAgent(t, s, "beta", "Beta Agent")
+	txDir := filepath.Join(s.m.dir, "transcripts")
+	s.chatAgent = agent.NewChatAgent(retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		call := classifyCall(t, req)
+		if call.phase == "other" {
+			return textReply("FIRST-TURN")
+		}
+		return textReply("EVIDENCE-FROM-" + call.key + "-" + call.phase)
+	}}, "test", s.m.dir, transcript.NewStore(txDir), 10000)
+	s.chatAgent.SetNonStreaming(func() bool { return true })
+
+	conv, err := s.m.pg.CreateConversation("alpha", "legacy history", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(conv.ID) })
+	s.runConversationSync(conv, "first question", s.convBusyKey(conv.ID))
+	store := transcript.NewStore(txDir)
+	if _, err := os.Stat(store.MainPath(s.convBusyKey(conv.ID))); err != nil {
+		t.Fatalf("legacy transcript missing before expansion: %v", err)
+	}
+
+	if err := s.m.pg.UpdateConversationParticipants(conv.ID, []string{"alpha", "beta"}); err != nil {
+		t.Fatal(err)
+	}
+	joint, err := s.m.pg.GetConversation(conv.ID)
+	if err != nil || joint == nil {
+		t.Fatalf("reload: %+v err=%v", joint, err)
+	}
+	if err := s.runMultiAgentTurn(t.Context(), joint, "Assess", func(db.Activity) {}); err != nil {
+		t.Fatal(err)
+	}
+
+	legacy, err := os.ReadFile(store.MainPath(s.convBusyKey(conv.ID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"FIRST-TURN", "EVIDENCE-FROM-alpha-evidence"} {
+		if !strings.Contains(string(legacy), want) {
+			t.Fatalf("primary joint turn did not resume the legacy transcript (missing %q): %s", want, legacy)
+		}
+	}
+	if _, err := os.Stat(store.MainPath(multiAgentSessionID(conv.ID, "alpha"))); !os.IsNotExist(err) {
+		t.Fatal("primary participant forked a new session instead of resuming the legacy transcript")
+	}
+	beta, err := os.ReadFile(store.MainPath(multiAgentSessionID(conv.ID, "beta")))
+	if err != nil || !strings.Contains(string(beta), "EVIDENCE-FROM-beta-evidence") {
+		t.Fatalf("other participant lost its isolated session: err=%v", err)
 	}
 }

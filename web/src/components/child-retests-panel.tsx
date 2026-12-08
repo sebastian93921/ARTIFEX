@@ -14,12 +14,14 @@ import { api } from "@/lib/api";
 import {
   childRetestConversationHref,
   childRetestCounts,
+  childRetestEffectiveStatus,
   childRetestEvidence,
   childRetestFindingHref,
+  childRetestIsActive,
   childRetestLabel,
   childRetestOrder,
+  childRetestPollStep,
   childRetestProgress,
-  childRetestSignature,
   childRetestTone,
 } from "@/lib/child-retests";
 import type { ConversationRetest } from "@/lib/types";
@@ -55,25 +57,36 @@ function labelText(label: ReturnType<typeof childRetestLabel>): string {
 // evidence preview and links to each child conversation and the finding.
 export function ChildRetestsPanel({
   conversationId,
+  activityRevision,
   onOpenConversation,
 }: {
   conversationId: number;
+  // Monotonic marker for the parent chat's loaded steps. A settled panel reloads
+  // when it moves so a batch queued later is discovered.
+  activityRevision: number;
   onOpenConversation: (id: number) => void;
 }) {
   "use no memo";
-  const { t: swt, locale: swLocale } = useI18n();
+  const { t: swt } = useI18n();
 
   const [items, setItems] = React.useState<ConversationRetest[]>([]);
   const [collapsed, setCollapsed] = React.useState(false);
   const [stopping, setStopping] = React.useState(false);
   const requestSeq = React.useRef(0);
+  const itemsRef = React.useRef<ConversationRetest[]>([]);
+  const latestRevision = React.useRef(activityRevision);
+  const observedRevision = React.useRef(activityRevision);
 
   const load = React.useCallback(async () => {
     const seq = ++requestSeq.current;
+    const revision = latestRevision.current;
     try {
       const rows = await api.conversationRetests(conversationId);
       if (seq !== requestSeq.current) return;
-      setItems(childRetestOrder(rows));
+      const ordered = childRetestOrder(rows);
+      itemsRef.current = ordered;
+      observedRevision.current = revision;
+      setItems(ordered);
     } catch {
       // A transient poll failure keeps the last rendered queue.
     }
@@ -81,6 +94,7 @@ export function ChildRetestsPanel({
 
   React.useEffect(() => {
     setItems([]);
+    itemsRef.current = [];
     setCollapsed(false);
     void load();
     return () => {
@@ -88,15 +102,42 @@ export function ChildRetestsPanel({
     };
   }, [load]);
 
-  const active = items.some((item) => item.status === "pending" || item.status === "running");
-  // Repoll only while the queue can still advance; the signature keeps a
-  // unchanged poll from re-arming on every render.
-  const signature = childRetestSignature(items);
+  const active = items.some(childRetestIsActive);
+
+  // A later batch may be queued after this panel's list settled — including
+  // while it renders nothing — so a new activity revision forces one reload.
+  // While rows are still active the interval below covers it; once they settle,
+  // the same check runs again because `active` changed.
+  React.useEffect(() => {
+    latestRevision.current = activityRevision;
+    if (active) return;
+    if (observedRevision.current === activityRevision) return;
+    void load();
+  }, [active, activityRevision, load]);
+
+  // Poll on a fixed interval while the queue can still advance. The next tick is
+  // re-armed from inside the running tick, so an unchanged response never stops
+  // the loop; only terminal rows (or unmount) clear the timer.
   React.useEffect(() => {
     if (!active) return;
-    const timer = setTimeout(() => void load(), POLL_MS);
-    return () => clearTimeout(timer);
-  }, [active, signature, load]);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      await load();
+      if (cancelled) return;
+      const step = childRetestPollStep({
+        items: itemsRef.current,
+        activityRevision: latestRevision.current,
+        observedRevision: observedRevision.current,
+      });
+      if (step.reschedule) timer = setTimeout(() => void tick(), POLL_MS);
+    };
+    timer = setTimeout(() => void tick(), POLL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [active, load]);
 
   if (items.length === 0) return null;
 
@@ -203,7 +244,12 @@ export function ChildRetestsPanel({
                   <p className="whitespace-pre-wrap break-words text-xs">{item.summary}</p>
                 )}
                 {item.error && (
-                  <p className={cn("whitespace-pre-wrap break-words text-xs", item.status === "failed" && "text-destructive")}>
+                  <p
+                    className={cn(
+                      "whitespace-pre-wrap break-words text-xs",
+                      childRetestEffectiveStatus(item) === "failed" && "text-destructive",
+                    )}
+                  >
                     {item.error}
                   </p>
                 )}

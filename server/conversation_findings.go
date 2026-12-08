@@ -15,6 +15,13 @@ import (
 
 const maxChatFindingEvidenceRunes = 2000
 
+// The task-filter rejection is registered here because the locale catalogs are
+// edited outside this feature.
+func init() {
+	const msg = "task_id must be a positive integer or __unassigned__"
+	locale.Register(msg, msg)
+}
+
 // conversationFindingTools exposes the global findings table to chats that do
 // not have an exploration task context. It is read-only and never expands scope.
 func (s *Server) conversationFindingTools(langs ...locale.Lang) []actool.CoreTool {
@@ -56,6 +63,15 @@ func (s *Server) conversationFindingTools(langs ...locale.Lang) []actool.CoreToo
 				if utf8.RuneCountInString(a.Query) > 200 {
 					return actool.Errorf(locale.Text(lang, "The search keyword must not exceed 200 characters")), nil
 				}
+				taskID := strings.TrimSpace(a.TaskID)
+				if taskID != "" && taskID != db.FindingUnassignedTask {
+					// An unrecognised filter must fail the call, not silently widen
+					// the search by disabling the task predicate.
+					n, err := strconv.ParseInt(taskID, 10, 64)
+					if err != nil || n <= 0 || strconv.FormatInt(n, 10) != taskID {
+						return actool.Errorf(locale.Text(lang, "task_id must be a positive integer or __unassigned__")), nil
+					}
+				}
 				if a.Sort == "" {
 					a.Sort = "severity"
 				}
@@ -71,7 +87,7 @@ func (s *Server) conversationFindingTools(langs ...locale.Lang) []actool.CoreToo
 				if a.Limit > 50 {
 					a.Limit = 50
 				}
-				filter := db.FindingFilter{Severities: a.Severities, Status: strings.TrimSpace(a.Status), VulnClass: strings.TrimSpace(a.VulnClass), TaskID: strings.TrimSpace(a.TaskID), Query: a.Query, Sort: a.Sort}
+				filter := db.FindingFilter{Severities: a.Severities, Status: strings.TrimSpace(a.Status), VulnClass: strings.TrimSpace(a.VulnClass), TaskID: taskID, Query: a.Query, Sort: a.Sort}
 				items, total, err := s.m.pg.ListFindingsPage(filter, a.Page, a.Limit)
 				if err != nil {
 					return actool.Errorf(locale.ErrorMessage(lang, err)), nil
@@ -114,6 +130,7 @@ func (s *Server) seedConversationFindingTools() {
 		schema, _ := json.Marshal(t.InputSchema())
 		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
 			log.Printf("[conversation findings] seed %s: %v", t.Name(), err)
+			return
 		}
 	}
 	const flag = "conversation_finding_tools_bindings_v1"
@@ -122,8 +139,13 @@ func (s *Server) seedConversationFindingTools() {
 	}
 	for _, agentKey := range []string{"auto", "pentest", "retester"} {
 		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"search_findings"}); err != nil {
+			// Only record success once every binding landed; otherwise the next
+			// startup must retry the partial migration.
 			log.Printf("[conversation findings] bind %s: %v", agentKey, err)
+			return
 		}
 	}
-	_ = s.m.pg.SetSetting(flag, "true")
+	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
+		log.Printf("[conversation findings] record migration: %v", err)
+	}
 }

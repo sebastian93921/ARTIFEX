@@ -21,6 +21,13 @@ const (
 	maxAgentMentionTokens = 8
 )
 
+// The ambiguity rejection is registered here because the locale catalogs are
+// edited outside this feature.
+func init() {
+	const msg = "This display-name mention matches more than one agent; use the explicit @[agent#key] form"
+	locale.Register(msg, msg)
+}
+
 // A reference is any bracketed token; it only becomes an agent mention when its
 // content matches a key or the exact name in the agent registry, so ordinary
 // bracketed text (and the record tokens handled by chat_mentions.go) is left
@@ -84,11 +91,12 @@ func containsString(values []string, want string) bool {
 //	@[agent#key]  @[agent#key Label]  @[key]  @[Agent Name]
 //
 // The bare forms must match the registry exactly (key, then name), which keeps
-// unknown names and free text as message content.
-func resolveChatAgentMentions(message string, registry []*db.Agent) ([]chatAgentRef, string) {
+// unknown names and free text as message content. A bare display name shared by
+// several agents is rejected so no participant is chosen silently.
+func resolveChatAgentMentions(message string, registry []*db.Agent) ([]chatAgentRef, string, error) {
 	matches := chatAgentMentionPattern.FindAllStringSubmatchIndex(message, -1)
 	if len(matches) == 0 {
-		return nil, message
+		return nil, message, nil
 	}
 	var refs []chatAgentRef
 	var b strings.Builder
@@ -98,7 +106,10 @@ func resolveChatAgentMentions(message string, registry []*db.Agent) ([]chatAgent
 			break
 		}
 		inner := strings.TrimSpace(message[m[2]:m[3]])
-		ref, ok := matchChatAgentRef(inner, registry)
+		ref, ok, err := matchChatAgentRef(inner, registry)
+		if err != nil {
+			return nil, message, err
+		}
 		if !ok {
 			continue
 		}
@@ -114,14 +125,15 @@ func resolveChatAgentMentions(message string, registry []*db.Agent) ([]chatAgent
 		}
 	}
 	if len(refs) == 0 {
-		return nil, message
+		return nil, message, nil
 	}
 	b.WriteString(message[last:])
-	return refs, strings.TrimSpace(b.String())
+	return refs, strings.TrimSpace(b.String()), nil
 }
 
-// matchChatAgentRef resolves one bracketed token against the registry.
-func matchChatAgentRef(inner string, registry []*db.Agent) (chatAgentRef, bool) {
+// matchChatAgentRef resolves one bracketed token against the registry. An
+// ambiguous bare display name is an error, never a first-match guess.
+func matchChatAgentRef(inner string, registry []*db.Agent) (chatAgentRef, bool, error) {
 	keyForm := false
 	rest := inner
 	if after, ok := strings.CutPrefix(inner, "agent#"); ok {
@@ -129,7 +141,7 @@ func matchChatAgentRef(inner string, registry []*db.Agent) (chatAgentRef, bool) 
 		rest = strings.TrimSpace(after)
 	}
 	key, label := rest, ""
-	if i := strings.IndexAny(rest, " \t"); i >= 0 {
+	if i := strings.IndexAny(rest, " 	"); i >= 0 {
 		key, label = rest[:i], strings.TrimSpace(rest[i+1:])
 	}
 	if chatAgentKeyPattern.MatchString(key) {
@@ -137,18 +149,25 @@ func matchChatAgentRef(inner string, registry []*db.Agent) (chatAgentRef, bool) 
 			if label == "" {
 				label = a.Name
 			}
-			return chatAgentRef{Key: a.Key, Name: label}, true
+			return chatAgentRef{Key: a.Key, Name: label}, true, nil
 		}
 	}
 	// Exact display name, never for the explicit key form.
 	if !keyForm {
+		var match *db.Agent
 		for _, a := range registry {
 			if a != nil && a.Name == inner {
-				return chatAgentRef{Key: a.Key, Name: a.Name}, true
+				if match != nil {
+					return chatAgentRef{}, false, invalidParticipantf("This display-name mention matches more than one agent; use the explicit @[agent#key] form")
+				}
+				match = a
 			}
 		}
+		if match != nil {
+			return chatAgentRef{Key: match.Key, Name: match.Name}, true, nil
+		}
 	}
-	return chatAgentRef{}, false
+	return chatAgentRef{}, false, nil
 }
 
 // chatParticipants validates a requested participant list and returns the
@@ -230,10 +249,16 @@ func (s *Server) stripAgentMentions(pg *db.DB, message string, conversationAgent
 				own = append(own, a)
 			}
 		}
-		_, stripped := resolveChatAgentMentions(message, own)
+		_, stripped, err := resolveChatAgentMentions(message, own)
+		if err != nil {
+			return "", err
+		}
 		return stripped, nil
 	}
-	refs, stripped := resolveChatAgentMentions(message, registry)
+	refs, stripped, err := resolveChatAgentMentions(message, registry)
+	if err != nil {
+		return "", err
+	}
 	if len(refs) == 0 {
 		return message, nil
 	}
@@ -260,7 +285,10 @@ func (s *Server) participantsForMessage(pg *db.DB, c *db.Conversation, message s
 	if err != nil {
 		return participantMessage{}, err
 	}
-	refs, agentText := resolveChatAgentMentions(message, registry)
+	refs, agentText, err := resolveChatAgentMentions(message, registry)
+	if err != nil {
+		return participantMessage{}, err
+	}
 	mentioned := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		mentioned = append(mentioned, ref.Key)
@@ -296,6 +324,15 @@ func (s *Server) participantsForMessage(pg *db.DB, c *db.Conversation, message s
 	}
 	if len(next) < minChatParticipants {
 		return participantMessage{keys: c.Participants, text: agentText, mentioned: mentioned}, nil
+	}
+	if changed {
+		// Validate the complete resulting roster, incumbent included, before the
+		// caller persists the expansion.
+		validated, err := s.chatParticipants(pg, next, lang)
+		if err != nil {
+			return participantMessage{}, err
+		}
+		next = validated
 	}
 	return participantMessage{keys: next, text: agentText, changed: changed, mentioned: mentioned}, nil
 }

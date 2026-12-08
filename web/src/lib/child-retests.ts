@@ -8,8 +8,17 @@ export type ChildRetestTone = "default" | "secondary" | "destructive" | "outline
 
 const activeStatuses: ConversationRetestStatus[] = ["pending", "running"];
 
+// childRetestEffectiveStatus projects the linked retest's state onto a queue row
+// that was skipped because an identical retest was already active or finished.
+// Only skipped rows are overridden; every other row owns its status.
+export function childRetestEffectiveStatus(item: ConversationRetest): ConversationRetestStatus {
+  const linked = item.retest_status ?? item.linked_status;
+  if (item.status === "skipped" && linked) return linked;
+  return item.status;
+}
+
 export function childRetestIsActive(item: ConversationRetest): boolean {
-  return activeStatuses.includes(item.status);
+  return activeStatuses.includes(childRetestEffectiveStatus(item));
 }
 
 // childRetestOrder keeps request order stable (position, then id) regardless of
@@ -49,10 +58,11 @@ export function childRetestCounts(items: ConversationRetest[]): ChildRetestCount
     inconclusive: 0,
   };
   for (const item of items) {
-    counts[item.status] += 1;
+    const status = childRetestEffectiveStatus(item);
+    counts[status] += 1;
     if (childRetestIsActive(item)) counts.active += 1;
     else counts.done += 1;
-    if (item.status === "completed") {
+    if (status === "completed") {
       if (item.verdict === "reproduced") counts.reproduced += 1;
       else if (item.verdict === "fixed") counts.fixed += 1;
       else if (item.verdict === "inconclusive") counts.inconclusive += 1;
@@ -64,21 +74,23 @@ export function childRetestCounts(items: ConversationRetest[]): ChildRetestCount
 // childRetestLabel prefers the verdict once a retest completed; every other
 // state is named by its queue status.
 export function childRetestLabel(item: ConversationRetest): ChildRetestLabel {
-  if (item.status === "completed" && (item.verdict === "reproduced" || item.verdict === "fixed" || item.verdict === "inconclusive")) {
+  const status = childRetestEffectiveStatus(item);
+  if (status === "completed" && (item.verdict === "reproduced" || item.verdict === "fixed" || item.verdict === "inconclusive")) {
     return item.verdict;
   }
-  return item.status;
+  return status;
 }
 
 // childRetestTone picks a badge variant: reproduced and failed stand out,
 // fixed is reassuring, everything else is neutral.
 export function childRetestTone(item: ConversationRetest): ChildRetestTone {
-  if (item.status === "completed") {
+  const status = childRetestEffectiveStatus(item);
+  if (status === "completed") {
     if (item.verdict === "fixed") return "secondary";
     if (item.verdict === "reproduced") return "destructive";
     return "outline";
   }
-  switch (item.status) {
+  switch (status) {
     case "running":
       return "default";
     case "failed":
@@ -112,8 +124,23 @@ export function childRetestEvidence(item: ConversationRetest): { text: string; t
   return { text: (item.evidence ?? "").trim(), truncated: Boolean(item.evidence_truncated) };
 }
 
-// childRetestSignature changes whenever a row's display state changes, letting
-// the panel skip re-renders on identical polls.
+// childRetestPollStep is one tick of the panel's poll loop. Any queued or
+// running row — including a skipped row linked to an active retest — keeps the
+// interval armed even when two responses are identical. A settled or empty
+// queue only fetches again once the conversation's activity revision moves.
+export function childRetestPollStep(input: {
+  items: ConversationRetest[];
+  activityRevision: number;
+  observedRevision: number;
+}): { reload: boolean; reschedule: boolean } {
+  const active = input.items.some(childRetestIsActive);
+  return {
+    reload: active || input.activityRevision !== input.observedRevision,
+    reschedule: active,
+  };
+}
+
+// childRetestSignature changes whenever a row's display state changes.
 export function childRetestSignature(items: ConversationRetest[]): string {
-  return items.map((item) => `${item.id}:${item.status}:${item.verdict ?? ""}`).join("|");
+  return items.map((item) => `${item.id}:${childRetestEffectiveStatus(item)}:${item.verdict ?? ""}`).join("|");
 }

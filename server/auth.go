@@ -118,10 +118,22 @@ func extractToken(r *http.Request) string {
 
 // requireAuth wraps h with JWT validation.
 // /api/auth/*, /api/health and /api/ready are exempt.
+//
+// A request carrying ?preview_ticket= is validated ONLY as a preview ticket: the
+// credential is method/route/resource scoped, and any failure rejects the request
+// instead of falling back to the session cookie or authorization credential.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
+			h.ServeHTTP(w, r)
+			return
+		}
+		if _, presented := r.URL.Query()[previewTicketParam]; presented {
+			if !s.previewTicketValid(r) {
+				writeErr(w, 401, locale.Text(responseLanguage(w), "Invalid or expired preview ticket"))
+				return
+			}
 			h.ServeHTTP(w, r)
 			return
 		}

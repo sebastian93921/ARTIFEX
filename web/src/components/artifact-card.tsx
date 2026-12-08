@@ -17,13 +17,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import {
-  conversationPreviewCookie,
+  artifactTitle,
   fileTypeLabel,
   formatBytes,
   humanMime,
   isPreviewable,
   type PreviewKind,
   previewKindFor,
+  previewRequestKey,
 } from "@/lib/conversation-workspace";
 import type { ArtifactMeta, ConversationPreviewKind } from "@/lib/types";
 
@@ -49,13 +50,6 @@ function PreviewIcon({ name }: { name: string }) {
   return <FileIcon className="size-4 shrink-0 text-muted-foreground" />;
 }
 
-function enablePreviewCookie() {
-  if (typeof window === "undefined") return;
-  const token = localStorage.getItem("artifex_token");
-  if (!token) return;
-  document.cookie = conversationPreviewCookie(token, window.location.protocol === "https:");
-}
-
 // openPreviewPage opens the sandboxed preview as a top-level page. Mock previews
 // are data: URLs, which browsers refuse to navigate to, so they become blobs.
 async function openPreviewPage(url: string) {
@@ -63,14 +57,14 @@ async function openPreviewPage(url: string) {
   if (url.startsWith("data:")) {
     const html = await fetch(url).then((r) => r.text());
     target = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-  } else {
-    enablePreviewCookie();
   }
   window.open(target, "_blank", "noopener,noreferrer");
 }
 
-function previewUrl(conversationId: number, target: PreviewTarget): string {
-  enablePreviewCookie();
+// previewUrl exchanges the session for a short-lived, method/route/resource scoped
+// ticket. The sandboxed frame omits the session cookie, so its URL carries the
+// ticket — never the session JWT.
+function previewUrl(conversationId: number, target: PreviewTarget): Promise<string> {
   if (target.artifactId != null) return api.conversationArtifactPreviewUrl(conversationId, target.artifactId);
   return api.conversationFilePreviewUrl(conversationId, target.path ?? target.name);
 }
@@ -146,10 +140,46 @@ export function FilePreviewDialog({
   const { t: swt } = useI18n();
 
   const kind = target ? targetPreviewKind(target) : "download";
-  const url = target && open ? previewUrl(conversationId, target) : "";
+  // Frame/img previews authenticate with a ticket; text uses the normal header.
+  const needsTicket = kind === "html" || kind === "image";
+  const requestKey = target ? previewRequestKey(target) : "";
+  const [url, setUrl] = React.useState("");
+  const [urlError, setUrlError] = React.useState("");
   const [text, setText] = React.useState<string | null>(null);
   const [error, setError] = React.useState("");
   const [downloading, setDownloading] = React.useState(false);
+  const latestTarget = React.useRef(target);
+  const latestRequest = React.useRef(0);
+
+  React.useEffect(() => {
+    latestTarget.current = target;
+  }, [target]);
+
+  // Ticket acquisition is async, so a slow response must never select a different
+  // file than the one currently open: bump a sequence and only accept the newest.
+  React.useEffect(() => {
+    if (!open || !needsTicket || !requestKey) {
+      setUrl("");
+      setUrlError("");
+      return;
+    }
+    const current = latestTarget.current;
+    if (!current) return;
+    const seq = ++latestRequest.current;
+    let live = true;
+    setUrl("");
+    setUrlError("");
+    previewUrl(conversationId, current)
+      .then((value) => {
+        if (live && seq === latestRequest.current) setUrl(value);
+      })
+      .catch((e: Error) => {
+        if (live && seq === latestRequest.current) setUrlError(e.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [open, needsTicket, requestKey, conversationId]);
 
   React.useEffect(() => {
     if (!open || !target || kind !== "text") return;
@@ -177,24 +207,39 @@ export function FilePreviewDialog({
     }
   }
 
+  // renderPreviewContent resolves the body without a nested ternary: ticket
+  // failure first, then the spinner until the ticket arrives, then the file.
+  function renderPreviewContent() {
+    if (!needsTicket) {
+      return <PreviewBody kind={kind} url="" name={target?.name} text={text} error={error} />;
+    }
+    if (urlError) return <p className="p-6 text-muted-foreground text-sm">{urlError}</p>;
+    if (!url) {
+      return (
+        <div className="flex h-[62svh] items-center justify-center">
+          <Spinner />
+        </div>
+      );
+    }
+    return <PreviewBody kind={kind} url={url} name={target?.name} text={text} error={error} />;
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[90svh] flex-col sm:max-w-5xl">
         <DialogHeader>
-          <DialogTitle className="truncate">{target?.title ?? target?.name}</DialogTitle>
+          <DialogTitle className="truncate">{target ? artifactTitle(target.title, target.name) : ""}</DialogTitle>
           <DialogDescription className="truncate">
             {target ? `${target.path ?? target.name} · ${target.mime ? humanMime(target.mime) : fileTypeLabel(target.name)}` : ""}
             {kind === "html" ? ` · ${swt("interface.m2935")}` : ""}
           </DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-hidden rounded-md border bg-muted/20">
-          <PreviewBody kind={kind} url={url} name={target?.name} text={text} error={error} />
-        </div>
+        <div className="min-h-0 flex-1 overflow-hidden rounded-md border bg-muted/20">{renderPreviewContent()}</div>
         <DialogFooter className="gap-2 sm:justify-between">
           <span className="text-muted-foreground text-xs">{target ? fileTypeLabel(target.name) : ""}</span>
           <div className="flex items-center gap-2">
             {kind === "html" && (
-              <Button variant="outline" size="sm" onClick={() => void openPreviewPage(url)}>
+              <Button variant="outline" size="sm" onClick={() => url && void openPreviewPage(url)} disabled={!url}>
                 <ExternalLinkIcon data-icon="inline-start" />
                 {swt("interface.m2920")}
               </Button>
@@ -243,7 +288,7 @@ export function ArtifactCard({ conversationId, artifact }: { conversationId: num
     <div className="my-2 mr-4 flex min-w-0 items-center gap-2.5 rounded-lg border bg-card px-3 py-2 shadow-sm">
       <PreviewIcon name={artifact.name} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium">{artifact.title ?? artifact.name}</div>
+        <div className="truncate text-sm font-medium">{artifactTitle(artifact.title, artifact.name)}</div>
         <div className="text-muted-foreground truncate font-mono text-[11px]">
           {artifact.path} · {formatBytes(artifact.size)} · {humanMime(artifact.mime)}
         </div>

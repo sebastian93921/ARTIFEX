@@ -25,15 +25,25 @@ import (
 // so the transcript shows a card. All routes are confined to that directory:
 // absolute paths, "..", drive/UNC prefixes and escaping symlinks are rejected.
 const (
-	maxArtifactBytes          = 25 << 20   // one published file
-	maxArtifactFiles          = 200        // registered artifacts per conversation
-	maxWorkspaceListEntries   = 500        // entries returned for one directory
-	maxWorkspaceWalkFiles     = 5000       // files counted for stats/cleanup
-	maxWorkspaceTextPreview   = 2 << 20    // inline text preview
+	maxArtifactBytes          = 25 << 20                    // one published file
+	maxArtifactFiles          = db.MaxConversationArtifacts // registered artifacts per conversation
+	maxWorkspaceListEntries   = 500                         // entries returned for one directory
+	maxWorkspaceWalkFiles     = 5000                        // files counted for stats/cleanup
+	maxWorkspaceTextPreview   = 2 << 20                     // inline text preview
 	workspacePreviewCSPPolicy = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 )
 
-var errWorkspaceEscape = errors.New("path is outside the conversation workspace")
+var (
+	errWorkspaceEscape      = errors.New("path is outside the conversation workspace")
+	errWorkspaceRootSymlink = errors.New("the conversation workspace root is a symbolic link")
+	errWorkspaceRootChanged = errors.New("the conversation workspace changed while opening")
+)
+
+// os.Root does not export a sentinel for an escape; on Unix its methods report
+// "path escapes from parent" for any name that would leave the pinned tree.
+func isRootEscape(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "path escapes from parent")
+}
 
 // conversationWorkspaceDir is the shared workspace of one conversation. Child
 // retest conversations have their own id, so their files stay isolated.
@@ -41,21 +51,11 @@ func (s *Server) conversationWorkspaceDir(id int64) string {
 	return filepath.Join(s.m.dir, "sessions", s.convBusyKey(id))
 }
 
-// within reports whether p is root or lives under it.
-func within(root, p string) bool {
-	if p == root {
-		return true
-	}
-	rel, err := filepath.Rel(root, p)
-	if err != nil || rel == ".." || filepath.IsAbs(rel) {
-		return false
-	}
-	return !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
-}
-
-// workspacePath resolves a user/agent supplied relative path inside root.
-// Symlinks are followed only when the resolved target also stays inside root.
-func workspacePath(root, rel string) (string, error) {
+// workspaceRel validates a caller supplied path and returns the cleaned,
+// slash-separated relative name. It performs no filesystem access: callers must
+// open the result through an *os.Root so a path swap cannot escape between the
+// check and the operation.
+func workspaceRel(rel string) (string, error) {
 	if strings.ContainsRune(rel, 0) {
 		return "", errWorkspaceEscape
 	}
@@ -63,34 +63,218 @@ func workspacePath(root, rel string) (string, error) {
 	if rel == "" {
 		rel = "."
 	}
-	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) || filepath.VolumeName(rel) != "" {
+	if strings.ContainsRune(rel, '\\') || filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
 		return "", errWorkspaceEscape
 	}
 	clean := filepath.Clean(rel)
-	if clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
+	if !filepath.IsLocal(clean) {
 		return "", errWorkspaceEscape
 	}
-	rootAbs, err := filepath.Abs(root)
+	return filepath.ToSlash(clean), nil
+}
+
+// openConversationWorkspace pins one conversation workspace with os.Root. The
+// parent sessions directory is opened first and the conversation root is
+// descended through it, so the root cannot be replaced between a check and a
+// later reopen. A symlinked conversation root is rejected, while symlinked
+// ancestors (the configured data directory) keep working.
+func (s *Server) openConversationWorkspace(id int64, create bool) (*os.Root, error) {
+	if s.m == nil || strings.TrimSpace(s.m.dir) == "" {
+		return nil, errors.New("conversation workspace is not configured")
+	}
+	sessions := filepath.Join(s.m.dir, "sessions")
+	if create {
+		if err := os.MkdirAll(sessions, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	parent, err := os.OpenRoot(sessions)
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	name := s.convBusyKey(id)
+	info, err := parent.Lstat(name)
+	if err != nil {
+		if !os.IsNotExist(err) || !create {
+			return nil, err
+		}
+		if err := parent.Mkdir(name, 0o755); err != nil && !os.IsExist(err) {
+			return nil, err
+		}
+		if info, err = parent.Lstat(name); err != nil {
+			return nil, err
+		}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, errWorkspaceRootSymlink
+	}
+	if !info.IsDir() {
+		return nil, errors.New("conversation workspace is not a directory")
+	}
+	root, err := parent.OpenRoot(name)
+	if err != nil {
+		if isRootEscape(err) {
+			return nil, errWorkspaceRootSymlink
+		}
+		return nil, err
+	}
+	// Compare the pinned descriptor with the directory just inspected. A swap to
+	// a symlink pointing elsewhere inside the sessions tree fails this check.
+	pinned, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, pinned) {
+		root.Close()
+		return nil, errWorkspaceRootChanged
+	}
+	return root, nil
+}
+
+// absoluteWorkspaceRel maps an absolute symlink target back to a relative name
+// when (and only when) its resolved location stays inside the pinned workspace.
+func absoluteWorkspaceRel(root *os.Root, target string) (string, error) {
+	realRoot, err := filepath.EvalSymlinks(root.Name())
+	if err != nil {
+		realRoot = root.Name()
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		return "", err
 	}
-	abs := filepath.Join(rootAbs, clean)
-	if !within(rootAbs, abs) {
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || !filepath.IsLocal(rel) {
 		return "", errWorkspaceEscape
 	}
-	// Resolve the root once so a symlinked data directory is not itself an escape.
-	realRoot, err := filepath.EvalSymlinks(rootAbs)
+	return rel, nil
+}
+
+// resolveWorkspaceLinks rewrites rel into a symlink-free relative name. os.Root
+// follows relative links itself, but refuses absolute links even when they point
+// back inside the workspace; this pass translates those and rejects every target
+// that leaves the tree.
+func resolveWorkspaceLinks(root *os.Root, rel string) (string, error) {
+	if rel == "." {
+		return ".", nil
+	}
+	pending := strings.Split(filepath.ToSlash(rel), "/")
+	resolved := make([]string, 0, len(pending))
+	for hops := 0; len(pending) > 0; {
+		part := pending[0]
+		pending = pending[1:]
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			if len(resolved) == 0 {
+				return "", errWorkspaceEscape
+			}
+			resolved = resolved[:len(resolved)-1]
+			continue
+		}
+		candidate := filepath.Join(append(append([]string{}, resolved...), part)...)
+		info, err := root.Lstat(candidate)
+		if os.IsNotExist(err) {
+			resolved = append(resolved, part)
+			continue
+		}
+		if err != nil {
+			if isRootEscape(err) {
+				return "", errWorkspaceEscape
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			resolved = append(resolved, part)
+			continue
+		}
+		hops++
+		if hops > 40 {
+			return "", errWorkspaceEscape
+		}
+		target, err := root.Readlink(candidate)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(target) {
+			if target, err = absoluteWorkspaceRel(root, target); err != nil {
+				return "", errWorkspaceEscape
+			}
+		}
+		if !filepath.IsLocal(target) {
+			return "", errWorkspaceEscape
+		}
+		// A relative target is anchored at the symlink's own directory.
+		pending = append(strings.Split(filepath.ToSlash(target), "/"), pending...)
+	}
+	if len(resolved) == 0 {
+		return ".", nil
+	}
+	return filepath.Join(resolved...), nil
+}
+
+// openWorkspaceFile opens rel through the held root in one confined operation.
+// Only when os.Root reports an escape (an absolute link that may point back
+// inside) does it retry with a symlink-free relative name.
+func openWorkspaceFile(root *os.Root, rel string) (*os.File, error) {
+	clean, err := workspaceRel(rel)
 	if err != nil {
-		realRoot = rootAbs
+		return nil, err
 	}
-	real, err := filepath.EvalSymlinks(abs)
+	f, err := root.Open(clean)
+	if err == nil {
+		return f, nil
+	}
+	if !isRootEscape(err) {
+		return nil, err
+	}
+	resolved, rerr := resolveWorkspaceLinks(root, clean)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if resolved == clean {
+		return nil, errWorkspaceEscape
+	}
+	f, err = root.Open(resolved)
 	if err != nil {
-		return "", err // does not exist (or a dangling link)
+		if isRootEscape(err) {
+			return nil, errWorkspaceEscape
+		}
+		return nil, err
 	}
-	if !within(realRoot, real) {
-		return "", errWorkspaceEscape
+	return f, nil
+}
+
+// workspaceDisplayName keeps the historical preview classification: a link is
+// served with the resolved target's name, so renaming a link cannot change how
+// its bytes are previewed. A resolution failure falls back to the link name.
+func workspaceDisplayName(root *os.Root, rel string) string {
+	if resolved, err := resolveWorkspaceLinks(root, rel); err == nil && resolved != "." {
+		return path.Base(filepath.ToSlash(resolved))
 	}
-	return real, nil
+	return path.Base(rel)
+}
+
+// workspacePath is kept for callers that only need a lexical path after a
+// confined existence check (the preview-ticket minter). Serving code must hold
+// an *os.Root instead.
+func workspacePath(root, rel string) (string, error) {
+	if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", errWorkspaceRootSymlink
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	f, err := openWorkspaceFile(r, rel)
+	if err != nil {
+		return "", err
+	}
+	f.Close()
+	clean, err := workspaceRel(rel)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, filepath.FromSlash(clean)), nil
 }
 
 // artifactMIME derives the type from the file name only; agent-declared types are
@@ -183,28 +367,37 @@ func (s *Server) publishConversationArtifact(ctx context.Context, root, rel, tit
 	if filepath.Clean(root) != filepath.Clean(s.conversationWorkspaceDir(convID)) {
 		return agent.ArtifactRef{}, locale.NewError("The workspace does not belong to this conversation")
 	}
-	abs, err := workspacePath(root, rel)
+	ws, err := s.openConversationWorkspace(convID, false)
+	if err != nil {
+		if errors.Is(err, errWorkspaceEscape) || errors.Is(err, errWorkspaceRootSymlink) || errors.Is(err, errWorkspaceRootChanged) {
+			return agent.ArtifactRef{}, locale.NewError("The path is outside the conversation workspace")
+		}
+		return agent.ArtifactRef{}, locale.NewError("The file does not exist in the workspace")
+	}
+	defer ws.Close()
+	f, err := openWorkspaceFile(ws, rel)
 	if err != nil {
 		if errors.Is(err, errWorkspaceEscape) {
 			return agent.ArtifactRef{}, locale.NewError("The path is outside the conversation workspace")
 		}
 		return agent.ArtifactRef{}, locale.NewError("The file does not exist in the workspace")
 	}
-	fi, err := os.Stat(abs)
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
 		return agent.ArtifactRef{}, locale.NewError("The file does not exist in the workspace")
 	}
 	if fi.Size() > maxArtifactBytes {
 		return agent.ArtifactRef{}, locale.Errorf("The file is too large to publish (limit %d MB)", maxArtifactBytes>>20)
 	}
-	if n, err := s.m.pg.CountConversationArtifacts(convID); err == nil && n >= maxArtifactFiles {
-		return agent.ArtifactRef{}, locale.Errorf("This conversation reached the artifact limit (%d)", maxArtifactFiles)
-	}
 	relSlash := filepath.ToSlash(filepath.Clean(rel))
 	name := path.Base(relSlash)
 	mimeType := artifactMIME(name)
 	art, err := s.m.pg.UpsertConversationArtifact(convID, relSlash, name, fi.Size(), mimeType, title)
 	if err != nil {
+		if errors.Is(err, db.ErrConversationArtifactLimit) {
+			return agent.ArtifactRef{}, locale.Errorf("This conversation reached the artifact limit (%d)", maxArtifactFiles)
+		}
 		return agent.ArtifactRef{}, err
 	}
 	// Wrapped under "artifact" like browser_shot, so transcript cards read one key.
@@ -214,10 +407,10 @@ func (s *Server) publishConversationArtifact(ctx context.Context, root, rel, tit
 		"preview": artifactPreviewKind(art.Name, art.Mime),
 	}})
 	_, _ = s.m.pg.AppendConvActivity(convID, db.Activity{
-		Worker:  "workspace",
-		Kind:    "artifact",
-		Summary: art.Name,
-		Detail:  string(meta),
+		Worker:   "workspace",
+		Kind:     "artifact",
+		Summary:  art.Name,
+		Detail:   string(meta),
 		Metadata: meta,
 	})
 	return agent.ArtifactRef{ID: art.ID, Name: art.Name, Path: art.Path, Size: art.Size, Mime: art.Mime}, nil
@@ -270,7 +463,7 @@ func (s *Server) downloadConversationArtifact(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	s.serveWorkspaceFile(w, r, s.conversationWorkspaceDir(art.ConversationID), art.Path, true)
+	s.serveWorkspaceFile(w, r, art.ConversationID, art.Path, true)
 }
 
 // GET /api/conversations/{id}/artifacts/{aid}/preview
@@ -279,7 +472,7 @@ func (s *Server) previewConversationArtifact(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	s.serveWorkspaceFile(w, r, s.conversationWorkspaceDir(art.ConversationID), art.Path, false)
+	s.serveWorkspaceFile(w, r, art.ConversationID, art.Path, false)
 }
 
 type workspaceEntry struct {
@@ -301,18 +494,19 @@ type workspaceStats struct {
 	Truncated bool  `json:"truncated"`
 }
 
-// workspaceStats walks the workspace without following symlinks, bounded by
-// maxWorkspaceWalkFiles so a huge tree cannot stall a list request.
-func workspaceStatsWalk(root string, countArtifacts int) workspaceStats {
+// workspaceStats walks the workspace through the pinned root without following
+// symlinks, bounded by maxWorkspaceWalkFiles so a huge tree cannot stall a list
+// request.
+func workspaceStatsWalk(root *os.Root, countArtifacts int) workspaceStats {
 	st := workspaceStats{Artifacts: countArtifacts}
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if d != nil && d.IsDir() && p != root {
+			if d != nil && d.IsDir() && p != "." {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if p == root {
+		if p == "." {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
@@ -344,35 +538,35 @@ func (s *Server) listConversationWorkspace(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	root := s.conversationWorkspaceDir(c.ID)
-	_ = os.MkdirAll(root, 0o755)
-	abs, err := workspacePath(root, r.URL.Query().Get("path"))
+	lang := responseLanguage(w)
+	root, err := s.openConversationWorkspace(c.ID, true)
 	if err != nil {
-		if errors.Is(err, errWorkspaceEscape) {
-			writeErr(w, 400, locale.Text(responseLanguage(w), "The path is outside the conversation workspace"))
-			return
-		}
-		writeErr(w, 404, locale.Text(responseLanguage(w), "Path not found"))
+		s.writeWorkspaceAccessError(w, err, "Path not found", lang)
 		return
 	}
-	fi, err := os.Stat(abs)
+	defer root.Close()
+	rel, err := workspaceRel(r.URL.Query().Get("path"))
+	if err != nil {
+		writeErr(w, 400, locale.Text(lang, "The path is outside the conversation workspace"))
+		return
+	}
+	dir, err := openWorkspaceFile(root, rel)
+	if err != nil {
+		s.writeWorkspaceAccessError(w, err, "Path not found", lang)
+		return
+	}
+	defer dir.Close()
+	fi, err := dir.Stat()
 	if err != nil || !fi.IsDir() {
-		writeErr(w, 404, locale.Text(responseLanguage(w), "Path not found"))
+		writeErr(w, 404, locale.Text(lang, "Path not found"))
 		return
 	}
-	ents, err := os.ReadDir(abs)
+	ents, err := dir.ReadDir(-1)
 	if err != nil {
 		writeError(w, 500, err)
 		return
 	}
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		realRoot = root
-	}
-	relRoot, err := filepath.Rel(realRoot, abs)
-	if err != nil || relRoot == ".." || strings.HasPrefix(relRoot, ".."+string(os.PathSeparator)) {
-		relRoot = "."
-	}
+	relRoot := rel
 	out := make([]workspaceEntry, 0, len(ents))
 	truncated := false
 	for _, e := range ents {
@@ -383,13 +577,13 @@ func (s *Server) listConversationWorkspace(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			continue
 		}
-		rel := filepath.Join(relRoot, e.Name())
-		if relRoot == "." {
-			rel = e.Name()
+		relEntry := e.Name()
+		if relRoot != "." {
+			relEntry = path.Join(relRoot, e.Name())
 		}
 		item := workspaceEntry{
 			Name:  e.Name(),
-			Path:  filepath.ToSlash(rel),
+			Path:  relEntry,
 			Dir:   e.IsDir(),
 			Size:  info.Size(),
 			MTime: info.ModTime().UnixMilli(),
@@ -413,7 +607,7 @@ func (s *Server) listConversationWorkspace(w http.ResponseWriter, r *http.Reques
 	n, _ := pg.CountConversationArtifacts(c.ID)
 	cur := ""
 	if relRoot != "." {
-		cur = filepath.ToSlash(relRoot)
+		cur = relRoot
 	}
 	writeJSON(w, 200, map[string]any{
 		"path":    cur,
@@ -432,7 +626,7 @@ func (s *Server) downloadConversationWorkspaceFile(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	s.serveWorkspaceFile(w, r, s.conversationWorkspaceDir(c.ID), r.URL.Query().Get("path"), true)
+	s.serveWorkspaceFile(w, r, c.ID, r.URL.Query().Get("path"), true)
 }
 
 // GET /api/conversations/{id}/workspace/preview?path=<rel>
@@ -441,35 +635,48 @@ func (s *Server) previewConversationWorkspaceFile(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	s.serveWorkspaceFile(w, r, s.conversationWorkspaceDir(c.ID), r.URL.Query().Get("path"), false)
+	s.serveWorkspaceFile(w, r, c.ID, r.URL.Query().Get("path"), false)
+}
+
+// writeWorkspaceAccessError maps a missing root/path to 404 and an escape or
+// unsafe root to 400.
+func (s *Server) writeWorkspaceAccessError(w http.ResponseWriter, err error, notFound string, lang locale.Lang) {
+	if errors.Is(err, errWorkspaceEscape) || errors.Is(err, errWorkspaceRootSymlink) || errors.Is(err, errWorkspaceRootChanged) {
+		writeErr(w, http.StatusBadRequest, locale.Text(lang, "The path is outside the conversation workspace"))
+		return
+	}
+	writeErr(w, http.StatusNotFound, locale.Text(lang, notFound))
 }
 
 // serveWorkspaceFile streams one workspace file. Downloads are always opaque
 // attachments; inline previews are restricted to HTML/images/plain text and carry
 // a sandbox CSP so an agent-authored document cannot touch the app, its cookies or
 // authenticated APIs even when opened directly.
-func (s *Server) serveWorkspaceFile(w http.ResponseWriter, r *http.Request, root, rel string, download bool) {
-	abs, err := workspacePath(root, rel)
+func (s *Server) serveWorkspaceFile(w http.ResponseWriter, r *http.Request, convID int64, rel string, download bool) {
+	lang := responseLanguage(w)
+	root, err := s.openConversationWorkspace(convID, false)
 	if err != nil {
-		if errors.Is(err, errWorkspaceEscape) {
-			writeErr(w, 400, locale.Text(responseLanguage(w), "The path is outside the conversation workspace"))
-			return
-		}
-		writeErr(w, 404, locale.Text(responseLanguage(w), "File not found"))
+		s.writeWorkspaceAccessError(w, err, "File not found", lang)
 		return
 	}
-	f, err := os.Open(abs)
+	defer root.Close()
+	f, err := openWorkspaceFile(root, rel)
 	if err != nil {
-		writeErr(w, 404, locale.Text(responseLanguage(w), "File not found"))
+		s.writeWorkspaceAccessError(w, err, "File not found", lang)
 		return
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		writeErr(w, 404, locale.Text(responseLanguage(w), "File not found"))
+		writeErr(w, 404, locale.Text(lang, "File not found"))
 		return
 	}
-	name := filepath.Base(abs)
+	clean, err := workspaceRel(rel)
+	if err != nil {
+		writeErr(w, 400, locale.Text(lang, "The path is outside the conversation workspace"))
+		return
+	}
+	name := workspaceDisplayName(root, clean)
 	mimeType := artifactMIME(name)
 	kind := artifactPreviewKind(name, mimeType)
 	h := w.Header()
@@ -478,7 +685,7 @@ func (s *Server) serveWorkspaceFile(w http.ResponseWriter, r *http.Request, root
 	h.Set("Referrer-Policy", "no-referrer")
 	if download || kind == "download" {
 		if !download {
-			writeErr(w, 415, locale.Text(responseLanguage(w), "Preview is not available for this file type"))
+			writeErr(w, 415, locale.Text(lang, "Preview is not available for this file type"))
 			return
 		}
 		h.Set("Content-Type", "application/octet-stream")
@@ -496,7 +703,7 @@ func (s *Server) serveWorkspaceFile(w http.ResponseWriter, r *http.Request, root
 		h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	case "text":
 		if fi.Size() > maxWorkspaceTextPreview {
-			writeErr(w, 413, locale.Text(responseLanguage(w), "The file is too large to preview"))
+			writeErr(w, 413, locale.Text(lang, "The file is too large to preview"))
 			return
 		}
 		h.Set("Content-Type", "text/plain; charset=utf-8")
@@ -514,13 +721,13 @@ func (s *Server) cleanConversationWorkspace(w http.ResponseWriter, r *http.Reque
 	}
 	lang := responseLanguage(w)
 	busyKey := s.convBusyKey(c.ID)
-	s.chatMu.Lock()
-	running := s.chatBusy[busyKey]
-	s.chatMu.Unlock()
-	if running {
+	// Hold the cleaning admission for the whole deletion so a message admitted
+	// after this point cannot create output that this cleanup then removes.
+	if !s.beginConversationCleaning(busyKey) {
 		writeErr(w, http.StatusConflict, locale.Text(lang, "Stop this conversation before cleaning its workspace"))
 		return
 	}
+	defer s.endConversationCleaning(busyKey)
 	if active, err := pg.ActiveConversationRetest(c.ID); err != nil {
 		writeError(w, 500, err)
 		return
@@ -528,12 +735,19 @@ func (s *Server) cleanConversationWorkspace(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusConflict, locale.Text(lang, "Stop the retest queue before cleaning this workspace"))
 		return
 	}
-	root := s.conversationWorkspaceDir(c.ID)
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	root, err := s.openConversationWorkspace(c.ID, true)
+	if err != nil {
+		s.writeWorkspaceAccessError(w, err, "Workspace unavailable", lang)
+		return
+	}
+	defer root.Close()
+	dir, err := openWorkspaceFile(root, ".")
+	if err != nil {
 		writeError(w, 500, err)
 		return
 	}
-	ents, err := os.ReadDir(root)
+	ents, err := dir.ReadDir(-1)
+	dir.Close()
 	if err != nil {
 		writeError(w, 500, err)
 		return
@@ -542,17 +756,17 @@ func (s *Server) cleanConversationWorkspace(w http.ResponseWriter, r *http.Reque
 	removed := 0
 	failures := make([]string, 0)
 	for _, e := range ents {
-		p := filepath.Join(root, e.Name())
+		name := e.Name()
 		if e.Type()&fs.ModeSymlink != 0 {
-			if err := os.Remove(p); err != nil { // never traverse a link
-				failures = append(failures, e.Name()+": "+err.Error())
+			if err := root.Remove(name); err != nil { // never traverse a link
+				failures = append(failures, name+": "+err.Error())
 			} else {
 				removed++
 			}
 			continue
 		}
-		if err := os.RemoveAll(p); err != nil {
-			failures = append(failures, e.Name()+": "+err.Error())
+		if err := root.RemoveAll(name); err != nil {
+			failures = append(failures, name+": "+err.Error())
 			continue
 		}
 		removed++
@@ -578,13 +792,14 @@ func (s *Server) cleanConversationWorkspace(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// workspaceFileExists reports whether rel resolves to a regular file. Used by
-// tests and the preview classifier.
-func workspaceFileExists(root, rel string) bool {
-	abs, err := workspacePath(root, rel)
+// workspaceFileExists reports whether rel resolves to a regular file inside root.
+// Used by tests and the preview classifier.
+func workspaceFileExists(root *os.Root, rel string) bool {
+	f, err := openWorkspaceFile(root, rel)
 	if err != nil {
 		return false
 	}
-	fi, err := os.Stat(abs)
+	defer f.Close()
+	fi, err := f.Stat()
 	return err == nil && fi.Mode().IsRegular()
 }

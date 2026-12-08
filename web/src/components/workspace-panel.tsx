@@ -97,6 +97,7 @@ export function WorkspacePanel({
   const [preview, setPreview] = React.useState<PreviewTarget | null>(null);
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const requestSeq = React.useRef(0);
+  const artifactRequestSeq = React.useRef(0);
 
   const loadDir = React.useCallback(
     async (dir: string, bump = false) => {
@@ -111,7 +112,12 @@ export function WorkspacePanel({
   );
 
   const loadArtifacts = React.useCallback(async () => {
+    const token = ++artifactRequestSeq.current;
     const items = await api.conversationArtifacts(conversationId);
+    // Artifact and directory loads have independent sequences: a directory
+    // expansion must not discard a late artifact response, while a newer
+    // artifact refresh (or another conversation) still invalidates this one.
+    if (token !== artifactRequestSeq.current) return null;
     setArtifacts(items);
     return items;
   }, [conversationId]);
@@ -135,6 +141,7 @@ export function WorkspacePanel({
   // Reset when the thread changes, then load the root listing.
   React.useEffect(() => {
     requestSeq.current += 1;
+    artifactRequestSeq.current += 1;
     setListings({});
     setExpanded([]);
     setStats(null);

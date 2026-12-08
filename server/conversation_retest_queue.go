@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/sebastianmkk/artifex/agent"
 	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/intercept"
 	"github.com/sebastianmkk/artifex/locale"
@@ -22,9 +24,39 @@ import (
 // is linked to its parent for navigation. The queue never accepts targets:
 // only IDs of existing findings, whose stored snapshot/assets/constraints are
 // what the retester receives.
+// Queue-specific user-facing reasons; registered here like other server-owned
+// bundles because the locale catalogs are edited outside this feature.
+func init() {
+	for _, msg := range []string{
+		"The conversation is busy or being cleaned; the queued retest did not start",
+		"Queued retest failed: %v",
+		"[retest queue %d] claim attempt %d: %v",
+		"[retest queue %d] item %d panicked: %v",
+		"[retest queue %d] pending: %v",
+		"[retest queue %d] finish %s: %v",
+		"[retest queue %d] link active retest: %v",
+		"[retest queue %d] link child: %v",
+	} {
+		locale.Register(msg, msg)
+	}
+}
+
 const maxQueuedRetestWait = 600 * time.Second
 
 const maxForwardedRetestEvidenceRunes = 12000
+
+// Queue pump timing: claim errors are retried with a bounded backoff, and a
+// pump that could not claim because another worker owns the single running slot
+// pauses before restarting instead of spinning on claim/pending checks.
+// Terminal queue writes retry with a capped backoff so a transient DB error
+// cannot leave a claimed row running; service cancellation stops the retry.
+const (
+	retestQueueClaimAttempts    = 3
+	retestQueueClaimBackoff     = 200 * time.Millisecond
+	retestQueueRestartPause     = 500 * time.Millisecond
+	retestQueueFinishBackoff    = 25 * time.Millisecond
+	retestQueueFinishMaxBackoff = 400 * time.Millisecond
+)
 
 // The chat panel polls the queue; keep each list response small by previewing
 // evidence here (the full text stays in the child transcript and the collect tool).
@@ -89,11 +121,13 @@ func (s *Server) findingRetestQueueTools(langs ...locale.Lang) []actool.CoreTool
 					}
 				}
 				queued, duplicates, missing, err := s.m.pg.EnqueueConversationRetests(ctx, convID, ids, notes, db.MaxQueuedFindingRetests)
+				// The pump is idempotent and exits immediately when nothing is
+				// pending. Start it for every outcome: the enqueue can commit and
+				// then fail its readback, and a duplicate-only response may be the
+				// only retry after a pump was lost — neither may strand work.
+				s.startRetestQueuePump(convID, locale.FromContext(ctx))
 				if err != nil {
 					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
-				}
-				if len(queued) > 0 {
-					s.startRetestQueuePump(convID, locale.FromContext(ctx))
 				}
 				return jsonResult(map[string]any{
 					"queued":     queued,
@@ -137,13 +171,14 @@ func (s *Server) findingRetestQueueTools(langs ...locale.Lang) []actool.CoreTool
 				out := make([]map[string]any, 0, len(items))
 				pending := 0
 				for _, item := range items {
-					if item.Status == "pending" || item.Status == "running" {
+					if queuedRetestActive(item) {
 						pending++
 					}
 					out = append(out, map[string]any{
 						"finding_id":      strconv.FormatInt(item.FindingID, 10),
 						"finding_title":   item.FindingTitle,
 						"status":          item.Status,
+						"retest_status":   item.RetestStatus,
 						"verdict":         item.Verdict,
 						"summary":         item.Summary,
 						"evidence":        boundForward(item.Evidence, maxForwardedRetestEvidenceRunes, lang),
@@ -214,6 +249,16 @@ func missingText(ids []int64) []string {
 	return out
 }
 
+// queuedRetestActive reports whether a queue entry still has work in flight.
+// A skipped entry is terminal by itself, but the retest it linked may be a
+// manual/unrelated run that is still pending or running.
+func queuedRetestActive(item *db.ConversationRetest) bool {
+	if item.Status == "pending" || item.Status == "running" {
+		return true
+	}
+	return item.RetestStatus == "pending" || item.RetestStatus == "running"
+}
+
 // waitForConversationRetests polls a queue until it is idle, the wait budget
 // expires, or the turn is cancelled.
 func (s *Server) waitForConversationRetests(ctx context.Context, convID int64, wait time.Duration) ([]*db.ConversationRetest, error) {
@@ -225,7 +270,7 @@ func (s *Server) waitForConversationRetests(ctx context.Context, convID int64, w
 		}
 		active := false
 		for _, item := range items {
-			if item.Status == "pending" || item.Status == "running" {
+			if queuedRetestActive(item) {
 				active = true
 				break
 			}
@@ -256,10 +301,89 @@ func (s *Server) startRetestQueuePump(parentConvID int64, lang locale.Lang) {
 	go s.runRetestQueuePump(parentConvID, lang)
 }
 
+// claimQueuedRetest claims the next item, retrying transient failures with a
+// bounded backoff so one blip does not end the drain for this conversation.
+func (s *Server) claimQueuedRetest(ctx context.Context, parentConvID int64, lang locale.Lang) (*db.ConversationRetest, error) {
+	var lastErr error
+	for attempt := 0; attempt < retestQueueClaimAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-time.After(time.Duration(attempt) * retestQueueClaimBackoff):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		item, err := s.m.pg.ClaimNextConversationRetest(ctx, parentConvID)
+		if err == nil {
+			return item, nil
+		}
+		lastErr = err
+		log.Printf(locale.Text(lang, "[retest queue %d] claim attempt %d: %v"), parentConvID, attempt+1, err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, lastErr
+}
+
+// finishQueuedRetest persists a terminal queue status, retrying a transient
+// write failure with capped backoff while the service is live. The DB update is
+// conditional, so a row already sealed terminal (for example by a user stop) is
+// a successful no-op and the retry never overwrites it.
+func (s *Server) finishQueuedRetest(itemID int64, status, reason string) {
+	delay := retestQueueFinishBackoff
+	for {
+		err := s.m.pg.FinishConversationRetest(itemID, status, reason)
+		if err == nil {
+			return
+		}
+		log.Printf(locale.Text(locale.ServerDefault(), "[retest queue %d] finish %s: %v"), itemID, status, err)
+		select {
+		case <-time.After(delay):
+		case <-s.ctx.Done():
+			return
+		}
+		if delay < retestQueueFinishMaxBackoff {
+			delay *= 2
+			if delay > retestQueueFinishMaxBackoff {
+				delay = retestQueueFinishMaxBackoff
+			}
+		}
+	}
+}
+
+// linkQueuedRetest records the child retest and conversation on a claimed queue
+// row, retrying a transient write failure with capped backoff while the service
+// is live. Only the link write is retried; the child turn is never re-executed.
+// A false result with no error means the row is already terminal (for example a
+// stop won, or the parent was deleted), so the caller must not finish it again.
+func (s *Server) linkQueuedRetest(itemID, retestID int64, conversationID *int64, failureFormat string) (bool, error) {
+	delay := retestQueueFinishBackoff
+	for {
+		linked, err := s.m.pg.LinkConversationRetest(itemID, retestID, conversationID)
+		if err == nil {
+			return linked, nil
+		}
+		log.Printf(locale.Text(locale.ServerDefault(), failureFormat), itemID, err)
+		select {
+		case <-time.After(delay):
+		case <-s.ctx.Done():
+			return false, err
+		}
+		if delay < retestQueueFinishMaxBackoff {
+			delay *= 2
+			if delay > retestQueueFinishMaxBackoff {
+				delay = retestQueueFinishMaxBackoff
+			}
+		}
+	}
+}
+
 // runRetestQueuePump drains one parent's queue in order. The child run is
 // synchronous, so the next retest cannot start before the previous one ends.
 func (s *Server) runRetestQueuePump(parentConvID int64, lang locale.Lang) {
 	restart := true
+	claimed := 0
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf(locale.Text(lang, "[retest queue %d] pump panicked: %v"), parentConvID, r)
@@ -274,55 +398,140 @@ func (s *Server) runRetestQueuePump(parentConvID int64, lang locale.Lang) {
 		if !restart || s.ctx.Err() != nil {
 			return
 		}
-		if pending, err := s.m.pg.PendingConversationRetest(parentConvID); err == nil && pending {
-			s.startRetestQueuePump(parentConvID, lang)
+		pending, err := s.m.pg.PendingConversationRetest(parentConvID)
+		if err != nil {
+			// The readback failed, so the queue cannot be proven empty. Keep
+			// retrying while the service lives rather than stranding work.
+			log.Printf(locale.Text(lang, "[retest queue %d] pending: %v"), parentConvID, err)
+		} else if !pending {
+			return
 		}
+		// A pump that never claimed was blocked by another worker's single running
+		// slot or by a transient claim error; likewise pause after a failed pending
+		// readback. Either way the retry must be spaced, not a spin.
+		if claimed == 0 || err != nil {
+			select {
+			case <-time.After(retestQueueRestartPause):
+			case <-s.ctx.Done():
+				return
+			}
+		}
+		s.startRetestQueuePump(parentConvID, lang)
 	}()
 	ctx := locale.WithLang(s.ctx, lang)
 	for s.ctx.Err() == nil {
-		item, err := s.m.pg.ClaimNextConversationRetest(ctx, parentConvID)
+		item, err := s.claimQueuedRetest(ctx, parentConvID, lang)
 		if err != nil {
+			// Let the deferred pending/backoff path retry a transient claim error
+			// instead of ending this conversation's drain permanently.
 			log.Printf(locale.Text(lang, "[retest queue %d] claim: %v"), parentConvID, err)
-			restart = false
 			return
 		}
 		if item == nil {
 			return
 		}
-		s.runQueuedRetest(ctx, item, lang)
+		claimed++
+		s.runQueuedRetestSafely(ctx, item, lang)
 	}
 }
 
-// runQueuedRetest performs one queue item: admission through the ordinary retest
-// creation (which refuses a second active retest), a synchronous child turn, then
-// the sealed retest outcome copied onto the queue row.
+// runQueuedRetestSafely isolates one item: a panic seals only that item failed
+// (when it is still nonterminal) and the pump keeps draining the rest.
+func (s *Server) runQueuedRetestSafely(ctx context.Context, item *db.ConversationRetest, lang locale.Lang) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf(locale.Text(lang, "[retest queue %d] item %d panicked: %v"), item.ParentConversationID, item.ID, r)
+			s.finishQueuedRetest(item.ID, "failed", locale.Text(lang, "Queued retest failed: %v", r))
+		}
+	}()
+	s.runQueuedRetest(ctx, item, lang)
+}
+
+// admitQueuedRetestRun is the queue lane's call into the shared per-conversation
+// admission contract. A variable so tests can simulate cleanup holding the
+// freshly created child conversation.
+var admitQueuedRetestRun = func(s *Server, busyKey string) bool { return s.admitConversationRun(busyKey) }
+
+// releaseQueuedRun drops a run registration that never reached the turn.
+func (s *Server) releaseQueuedRun(busyKey string) {
+	s.chatMu.Lock()
+	delete(s.chatCancel, busyKey)
+	delete(s.chatBusy, busyKey)
+	s.chatMu.Unlock()
+}
+
+// runQueuedRetest performs one queue item: the same execution admission as a
+// manual retest, child creation that honours a stop won after the claim, then a
+// synchronous child turn and the sealed retest outcome copied onto the queue row.
 func (s *Server) runQueuedRetest(ctx context.Context, item *db.ConversationRetest, lang locale.Lang) {
-	retest, conv, created, err := s.m.pg.CreateQueuedFindingRetest(ctx, item.FindingID, item.Notes, item.ParentConversationID)
+	// A disabled/missing retester, disabled or unbound lifecycle tool, missing
+	// LLM, or stopping service must fail the item before any child row or model
+	// call exists — the same gate the manual start endpoint applies.
+	if _, err := s.validateRetestExecution(lang); err != nil {
+		s.finishQueuedRetest(item.ID, "failed", locale.ErrorMessage(lang, err))
+		return
+	}
+	retest, conv, created, err := s.m.pg.CreateQueuedFindingRetest(ctx, item.ID, item.FindingID, item.Notes, item.ParentConversationID)
+	if errors.Is(err, db.ErrQueuedRetestStopped) {
+		s.finishQueuedRetest(item.ID, "stopped", locale.Text(lang, "Queue stopped before the retest started"))
+		return
+	}
 	if err != nil {
-		_ = s.m.pg.FinishConversationRetest(item.ID, "failed", locale.ErrorMessage(lang, err))
+		s.finishQueuedRetest(item.ID, "failed", locale.ErrorMessage(lang, err))
 		return
 	}
 	if !created {
-		_ = s.m.pg.LinkConversationRetest(item.ID, retest.ID, retest.ConversationID)
-		_ = s.m.pg.FinishConversationRetest(item.ID, "skipped", locale.Text(lang, "A retest for this finding is already active; it was not started again"))
+		// The active retest belongs to another run: link it for readback but never
+		// seal it, and do nothing when a stop already closed the queue row. The
+		// link write retries a transient error so the claimed row is not stranded.
+		linked, err := s.linkQueuedRetest(item.ID, retest.ID, retest.ConversationID, "[retest queue %d] link active retest: %v")
+		if err != nil || !linked {
+			return
+		}
+		s.finishQueuedRetest(item.ID, "skipped", locale.Text(lang, "A retest for this finding is already active; it was not started again"))
 		return
 	}
-	_ = s.m.pg.LinkConversationRetest(item.ID, retest.ID, &conv.ID)
-	// A stop or parent deletion landing between the claim and this point must not
-	// start a child the user already cancelled; seal the fresh retest instead.
-	if status, err := s.m.pg.ConversationRetestStatus(item.ID); err != nil || status != "running" {
+	linked, err := s.linkQueuedRetest(item.ID, retest.ID, &conv.ID, "[retest queue %d] link child: %v")
+	if err != nil || !linked {
+		// A stop won between creation and linking (or the service is stopping):
+		// seal only the child we created.
 		reason := locale.Text(lang, "Queue stopped before the retest started")
 		if err := s.m.pg.FinishFindingRetest(retest.ID, "stopped", reason); err != nil {
 			log.Printf(locale.Text(lang, "[retest queue %d] seal stopped child: %v"), item.ParentConversationID, err)
 		}
-		_ = s.m.pg.FinishConversationRetest(item.ID, "stopped", reason)
+		s.finishQueuedRetest(item.ID, "stopped", reason)
 		return
 	}
 	busyKey := s.convBusyKey(conv.ID)
-	s.chatMu.Lock()
-	s.chatBusy[busyKey] = true
-	s.chatMu.Unlock()
-	s.runConversationSync(conv, retest.InitialMessageForLanguage(lang), busyKey, lang)
+	if !admitQueuedRetestRun(s, busyKey) {
+		reason := locale.Text(lang, "The conversation is busy or being cleaned; the queued retest did not start")
+		_ = s.m.pg.FinishFindingRetest(retest.ID, "failed", reason)
+		s.finishQueuedRetest(item.ID, "failed", reason)
+		return
+	}
+	// Register cancellation before the first model call. A stop that lands before
+	// this registration is visible in the queue status checked next; a stop after
+	// it finds chatCancel and aborts the turn.
+	runCtx, cancel := s.conversationRunContext(conv.ID, busyKey)
+	runCtx = locale.WithLang(runCtx, lang)
+	queueStatus, statusErr := s.m.pg.ConversationRetestStatus(item.ID)
+	if statusErr != nil || queueStatus != "running" {
+		cancel(agent.AbortChatStoppedByUser)
+		s.releaseQueuedRun(busyKey)
+		if statusErr != nil {
+			reason := locale.ErrorMessage(lang, statusErr)
+			_ = s.m.pg.FinishFindingRetest(retest.ID, "failed", reason)
+			s.finishQueuedRetest(item.ID, "failed", reason)
+			return
+		}
+		reason := locale.Text(lang, "Queue stopped before the retest started")
+		if err := s.m.pg.FinishFindingRetest(retest.ID, "stopped", reason); err != nil {
+			log.Printf(locale.Text(lang, "[retest queue %d] seal stopped child: %v"), item.ParentConversationID, err)
+		}
+		s.finishQueuedRetest(item.ID, "stopped", reason)
+		return
+	}
+	s.runConversationTurn(runCtx, cancel, conv, retest.InitialMessageForLanguage(lang), busyKey)
 	status, reason := "failed", ""
 	if done, err := s.m.pg.FindingRetestByID(retest.ID); err != nil {
 		reason = locale.ErrorMessage(lang, err)
@@ -333,31 +542,52 @@ func (s *Server) runQueuedRetest(ctx context.Context, item *db.ConversationRetes
 		}
 		reason = done.Error
 	}
-	_ = s.m.pg.FinishConversationRetest(item.ID, status, reason)
+	s.finishQueuedRetest(item.ID, status, reason)
+}
+
+// retestQueueToolStore is the DB subset used by the one-time queue-tool binding
+// repair; a regression test injects a failed seed/bind through it.
+type retestQueueToolStore interface {
+	SeedTool(key, desc string, schema, agents json.RawMessage) error
+	GetSetting(key string) (value string, ok bool, err error)
+	AddAgentToToolBinding(agentKey string, keys []string) error
+	SetSetting(key, value string) error
 }
 
 // seedFindingRetestQueueTools registers the tools and binds them to the
 // chat-facing assistant agents (first insert), plus a one-time binding repair
 // for databases whose rows predate this feature.
 func (s *Server) seedFindingRetestQueueTools() {
+	s.seedFindingRetestQueueToolsIn(s.m.pg)
+}
+
+func (s *Server) seedFindingRetestQueueToolsIn(pg retestQueueToolStore) {
 	bindings, _ := json.Marshal([]string{"auto", "pentest"})
+	ok := true
 	for _, t := range s.findingRetestQueueTools() {
 		schema, _ := json.Marshal(t.InputSchema())
-		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
+		if err := pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
 			log.Printf(locale.Text(locale.ServerDefault(), "[retest queue] seed %s: %v"), t.Name(), err)
+			ok = false
 		}
 	}
 	const flag = "finding_retest_queue_bindings_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+	if v, _, _ := pg.GetSetting(flag); v == "true" {
 		return
 	}
 	keys := []string{"queue_finding_retests", "collect_finding_retest_results"}
 	for _, agentKey := range []string{"auto", "pentest"} {
-		if err := s.m.pg.AddAgentToToolBinding(agentKey, keys); err != nil {
+		if err := pg.AddAgentToToolBinding(agentKey, keys); err != nil {
 			log.Printf(locale.Text(locale.ServerDefault(), "[retest queue] bind %s: %v"), agentKey, err)
+			ok = false
 		}
 	}
-	_ = s.m.pg.SetSetting(flag, "true")
+	// Only record success after every seed and bind succeeded; otherwise the
+	// next startup must retry instead of leaving the tools unbound forever.
+	if !ok {
+		return
+	}
+	_ = pg.SetSetting(flag, "true")
 }
 
 // listConversationRetests returns a parent's queue for the chat panel. Evidence
@@ -385,6 +615,7 @@ func (s *Server) listConversationRetests(w http.ResponseWriter, r *http.Request)
 			"finding_severity":       item.FindingSeverity,
 			"position":               item.Position,
 			"status":                 item.Status,
+			"retest_status":          item.RetestStatus,
 			"verdict":                item.Verdict,
 			"notes":                  item.Notes,
 			"summary":                item.Summary,
@@ -418,15 +649,15 @@ func (s *Server) stopConversationRetests(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	pending, running, err := pg.StopQueuedConversationRetests(r.Context(), c.ID, locale.Text(responseLanguage(w), "Queue stopped by the user"))
+	pending, running, conversations, err := pg.StopQueuedConversationRetests(r.Context(), c.ID, locale.Text(responseLanguage(w), "Queue stopped by the user"))
 	if err != nil {
 		writeError(w, 500, err)
 		return
 	}
-	for _, id := range running {
+	for _, id := range conversations {
 		s.cancelConversation(id)
 	}
-	writeJSON(w, 200, map[string]any{"stopped": pending, "running": len(running)})
+	writeJSON(w, 200, map[string]any{"stopped": pending, "running": running})
 }
 
 // cancelChildConversations aborts the child turns queued under a parent before

@@ -19,6 +19,20 @@ import (
 	"github.com/sebastianmkk/artifex/locale"
 )
 
+// Retest-admission and verdict-authorization messages are registered here, like
+// other server-owned bundles, because the locale catalogs are edited separately.
+func init() {
+	for _, msg := range []string{
+		"The conversation is being cleaned up; retry the retest",
+		"The retest agent is not configured",
+		"A retest verdict must be saved from this conversation's own run",
+		"Retest verdicts are saved only by the retester during adjudication",
+		"Retest verdicts are saved only by the single retester run or the retester's adjudication",
+	} {
+		locale.Register(msg, msg)
+	}
+}
+
 func (s *Server) listActiveFindingRetests(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -106,32 +120,8 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, locale.Text(responseLanguage(w), "finding not found"))
 		return
 	}
-	a, err := pg.GetAgentByKey(db.FindingRetestAgentKey)
-	if err != nil {
-		writeError(w, 500, err)
-		return
-	}
-	if a == nil || !a.Enabled {
-		writeErr(w, 409, locale.Text(responseLanguage(w), "The finding retest agent is missing or disabled; configure retester in agent management"))
-		return
-	}
-	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
-		t, err := pg.GetTool(key)
-		if err != nil {
-			writeError(w, 500, err)
-			return
-		}
-		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
-			writeErr(w, 409, locale.Text(responseLanguage(w), "Enable and bind this tool for the retest agent: %s", key))
-			return
-		}
-	}
-	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
-		writeErr(w, 503, s.chatUnavailableReason(locale.FromRequest(r)))
-		return
-	}
-	if s.ctx.Err() != nil {
-		writeErr(w, 503, locale.Text(responseLanguage(w), "Service is stopping"))
+	if code, err := s.validateRetestExecution(locale.FromRequest(r)); err != nil {
+		writeError(w, code, err)
 		return
 	}
 	retest, conv, created, err := pg.CreateFindingRetestWithParticipants(r.Context(), id, req.Notes, participants)
@@ -145,9 +135,11 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 	}
 	if created {
 		busyKey := s.convBusyKey(conv.ID)
-		s.chatMu.Lock()
-		s.chatBusy[busyKey] = true
-		s.chatMu.Unlock()
+		if !s.admitConversationRun(busyKey) {
+			s.finishRetest(retest.ID, "failed", locale.Text(responseLanguage(w), "The conversation is being cleaned up; retry the retest"), locale.FromRequest(r))
+			writeErr(w, 409, locale.Text(responseLanguage(w), "The conversation is being cleaned up; retry the retest"))
+			return
+		}
 		s.runConversationWithContext(r.Context(), conv, retest.InitialMessageForLanguage(locale.FromRequest(r)), busyKey)
 	}
 	code := http.StatusOK
@@ -155,6 +147,89 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusAccepted
 	}
 	writeJSON(w, code, map[string]any{"retest": retest, "created": created})
+}
+
+// validateRetestExecution is the shared admission for manual and queued retest
+// starts: a missing/disabled retester or unbound lifecycle tool is 409, while an
+// unavailable LLM or a stopping service is 503.
+func (s *Server) validateRetestExecution(lang locale.Lang) (int, error) {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return http.StatusServiceUnavailable, locale.NewError("The retest agent is not configured")
+	}
+	a, err := s.m.pg.GetAgentByKey(db.FindingRetestAgentKey)
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	if a == nil || !a.Enabled {
+		return http.StatusConflict, locale.NewError("The finding retest agent is missing or disabled; configure retester in agent management")
+	}
+	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
+		t, err := s.m.pg.GetTool(key)
+		if err != nil {
+			return http.StatusInternalServerError, err
+		}
+		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
+			return http.StatusConflict, locale.Errorf("Enable and bind this tool for the retest agent: %s", key)
+		}
+	}
+	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
+		return http.StatusServiceUnavailable, locale.NewError(s.chatUnavailableReason(lang))
+	}
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return http.StatusServiceUnavailable, locale.NewError("Service is stopping")
+	}
+	return 0, nil
+}
+
+// retestAdjudication marks the retester's final adjudication phase on the run
+// context, so the verdict tool can distinguish it from the evidence/review passes.
+type retestAdjudication struct {
+	conversationID int64
+	agentKey       string
+}
+
+type retestAdjudicationKey struct{}
+
+func withRetestAdjudication(ctx context.Context, conversationID int64, agentKey string) context.Context {
+	return context.WithValue(ctx, retestAdjudicationKey{}, retestAdjudication{conversationID: conversationID, agentKey: agentKey})
+}
+
+func retestAdjudicationFromContext(ctx context.Context) (retestAdjudication, bool) {
+	v, ok := ctx.Value(retestAdjudicationKey{}).(retestAdjudication)
+	return v, ok
+}
+
+// authorizeRetestResult allows a verdict write only from the retester's own
+// single-agent run or the retester's marked adjudication phase. The decision
+// uses the runtime session identity, never the conversation id alone.
+func (s *Server) authorizeRetestResult(ctx context.Context, convID int64) error {
+	if convID <= 0 {
+		return locale.NewError("This conversation has no retest record; start a retest from finding details")
+	}
+	runConvID, agentKey, ok := db.ParseConversationSession(agent.RunInfoFrom(ctx).SessionID)
+	if !ok || runConvID != convID {
+		return locale.NewError("A retest verdict must be saved from this conversation's own run")
+	}
+	if adj, ok := retestAdjudicationFromContext(ctx); ok {
+		if adj.conversationID != convID || adj.agentKey != db.FindingRetestAgentKey {
+			return locale.NewError("Retest verdicts are saved only by the retester during adjudication")
+		}
+		if agentKey != "" && agentKey != adj.agentKey {
+			return locale.NewError("Retest verdicts are saved only by the retester during adjudication")
+		}
+		return nil
+	}
+	if agentKey != "" {
+		return locale.NewError("Retest verdicts are saved only by the retester during adjudication")
+	}
+	c, err := s.m.pg.GetConversation(convID)
+	if err != nil {
+		return err
+	}
+	if c == nil || c.AgentKey != db.FindingRetestAgentKey || len(c.Participants) >= minChatParticipants {
+		return locale.NewError("Retest verdicts are saved only by the single retester run or the retester's adjudication")
+	}
+	return nil
 }
 
 // Both tools derive the finding from server-owned conversation context. Tool
@@ -209,7 +284,11 @@ func (s *Server) findingRetestTools(langs ...locale.Lang) []actool.CoreTool {
 				if err := json.Unmarshal(in, &a); err != nil {
 					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
 				}
-				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence); err != nil {
+				convID := intercept.ConvIDFromContext(ctx)
+				if err := s.authorizeRetestResult(ctx, convID); err != nil {
+					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
+				}
+				if err := s.m.pg.RecordFindingRetestResult(ctx, convID, a.Verdict, a.Summary, a.Evidence); err != nil {
 					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
 				}
 				return jsonResult(map[string]any{"saved": true, "verdict": a.Verdict})

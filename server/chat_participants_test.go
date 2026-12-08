@@ -43,7 +43,10 @@ func TestResolveChatAgentMentionsMatchesRegistryOnly(t *testing.T) {
 		{"key is case sensitive", "@[agent#Pentester] go", nil, "@[agent#Pentester] go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			refs, out := resolveChatAgentMentions(tc.in, registry)
+			refs, out, err := resolveChatAgentMentions(tc.in, registry)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			var keys []string
 			for _, r := range refs {
 				keys = append(keys, r.Key)
@@ -58,16 +61,34 @@ func TestResolveChatAgentMentionsMatchesRegistryOnly(t *testing.T) {
 	}
 }
 
+func TestResolveChatAgentMentionsRejectsAmbiguousDisplayNames(t *testing.T) {
+	registry := append(participantRegistry(),
+		&db.Agent{Key: "twin_a", Name: "Twin Agent", Role: "assistant", Enabled: true},
+		&db.Agent{Key: "twin_b", Name: "Twin Agent", Role: "assistant", Enabled: true},
+	)
+	refs, out, err := resolveChatAgentMentions("@[Twin Agent] review this", registry)
+	if err == nil || len(refs) != 0 {
+		t.Fatalf("ambiguous display name resolved: refs=%v err=%v", refs, err)
+	}
+	if out != "@[Twin Agent] review this" {
+		t.Fatalf("ambiguous token was stripped: %q", out)
+	}
+	refs, out, err = resolveChatAgentMentions("@[agent#twin_b] review this", registry)
+	if err != nil || len(refs) != 1 || refs[0].Key != "twin_b" || out != "review this" {
+		t.Fatalf("explicit key rejected: refs=%v out=%q err=%v", refs, out, err)
+	}
+}
+
 func TestResolveChatAgentMentionsBounds(t *testing.T) {
 	registry := participantRegistry()
 	many := strings.Repeat("@[agent#pentester] ", maxAgentMentionTokens+4)
-	if refs, _ := resolveChatAgentMentions(many, registry); len(refs) > maxAgentMentionTokens {
+	if refs, _, _ := resolveChatAgentMentions(many, registry); len(refs) > maxAgentMentionTokens {
 		t.Fatalf("refs=%d exceeds the per-message bound", len(refs))
 	}
 	// The pattern caps the bracketed content, so an oversized token is plain text.
 	long := "@[" + strings.Repeat("a", maxAgentMentionRunes+1) + "]"
-	if refs, out := resolveChatAgentMentions(long, registry); len(refs) != 0 || out != long {
-		t.Fatalf("oversized token resolved: %v %q", refs, out)
+	if refs, out, err := resolveChatAgentMentions(long, registry); err != nil || len(refs) != 0 || out != long {
+		t.Fatalf("oversized token resolved: %v %q %v", refs, out, err)
 	}
 }
 
@@ -315,5 +336,108 @@ func TestSingleAgentConversationKeepsForeignAgentTokens(t *testing.T) {
 	got, err := s.stripAgentMentions(s.m.pg, "@[agent#pentester] hi @[agent#retester]", "retester", nil, locale.En)
 	if err != nil || got != "@[agent#pentester] hi" {
 		t.Fatalf("got=%q err=%v", got, err)
+	}
+}
+
+func postChatMessage(t *testing.T, s *Server, id int64, message string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"message": message})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/conversations/"+strconv.FormatInt(id, 10)+"/messages", strings.NewReader(string(body)))
+	req.SetPathValue("id", strconv.FormatInt(id, 10))
+	s.pgSendConversationMessage(rec, req)
+	return rec
+}
+
+// A bare display name shared by two agents cannot pick one silently: the send is
+// rejected before anything is persisted, and the explicit agent#key form stays
+// available for a deliberate choice.
+func TestAmbiguousDisplayNameMentionRejected(t *testing.T) {
+	s, _ := newRetestServer(t)
+	mustTestAgent(t, s, "twin_a", "Twin Agent")
+	mustTestAgent(t, s, "twin_b", "Twin Agent")
+	mustTestAgent(t, s, "pentester", "Penetration Tester")
+	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return textReply("ok")
+	}})
+	c, err := s.m.pg.CreateConversation("pentester", "ambiguous mention", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(c.ID) })
+
+	rec := postChatMessage(t, s, c.ID, "@[Twin Agent] review this")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("ambiguous mention = %d %s; want 400", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "agent#") {
+		t.Fatalf("rejection does not ask for the explicit agent#key form: %s", rec.Body.String())
+	}
+	reloaded, err := s.m.pg.GetConversation(c.ID)
+	if err != nil || reloaded == nil || len(reloaded.Participants) != 0 {
+		t.Fatalf("ambiguous mention changed the roster: %+v err=%v", reloaded, err)
+	}
+	if items, _, err := s.m.pg.ConvActivityList(c.ID, 0, 10); err != nil || len(items) != 0 {
+		t.Fatalf("ambiguous mention persisted activities: %+v err=%v", items, err)
+	}
+
+	rec = postChatMessage(t, s, c.ID, "@[agent#twin_b] review this")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("explicit key mention = %d %s; want 202", rec.Code, rec.Body.String())
+	}
+	waitRetestIdle(t, s)
+	reloaded, err = s.m.pg.GetConversation(c.ID)
+	if err != nil || reloaded == nil || strings.Join(reloaded.Participants, ",") != "pentester,twin_b" {
+		t.Fatalf("explicit key did not join: %+v err=%v", reloaded, err)
+	}
+}
+
+// Expansion validates the whole resulting roster before it is persisted, so an
+// incumbent that can no longer take part in chat blocks the turn instead of
+// being promoted into a joint thread by a valid mention.
+func TestParticipantExpansionValidatesCompleteRoster(t *testing.T) {
+	s, _ := newRetestServer(t)
+	mustTestAgent(t, s, "pentester", "Penetration Tester")
+	mustTestAgent(t, s, "incumbent", "Incumbent Agent")
+	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return textReply("ok")
+	}})
+
+	disabled, err := s.m.pg.CreateConversation("incumbent", "disabled incumbent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(disabled.ID) })
+	if _, err := s.m.pg.Exec(`UPDATE agents SET enabled=false WHERE key='incumbent'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`UPDATE agents SET enabled=true WHERE key='incumbent'`) })
+
+	rec := postChatMessage(t, s, disabled.ID, "@[agent#pentester] join this review")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("disabled incumbent expansion = %d %s; want 400", rec.Code, rec.Body.String())
+	}
+	reloaded, err := s.m.pg.GetConversation(disabled.ID)
+	if err != nil || reloaded == nil || len(reloaded.Participants) != 0 {
+		t.Fatalf("disabled incumbent was persisted: %+v err=%v", reloaded, err)
+	}
+
+	if _, err := s.m.pg.Exec(`INSERT INTO agents(key,name,role,builtin,enabled) VALUES ('planner_test','Planner Test','planner',true,true) ON CONFLICT (key) DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM agents WHERE key='planner_test'`) })
+	builtin, err := s.m.pg.CreateConversation("planner_test", "builtin incumbent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(builtin.ID) })
+
+	rec = postChatMessage(t, s, builtin.ID, "@[agent#pentester] join this review")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("task-role incumbent expansion = %d %s; want 400", rec.Code, rec.Body.String())
+	}
+	reloaded, err = s.m.pg.GetConversation(builtin.ID)
+	if err != nil || reloaded == nil || len(reloaded.Participants) != 0 {
+		t.Fatalf("task-role incumbent was persisted: %+v err=%v", reloaded, err)
 	}
 }

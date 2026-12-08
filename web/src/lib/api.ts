@@ -1096,12 +1096,23 @@ export const api = {
     get<{ artifacts: ConversationArtifact[] }>(`/conversations/${id}/artifacts`).then((r) => arr(r.artifacts)),
   conversationWorkspace: (id: number, path = "") =>
     get<ConversationWorkspaceListing>(`/conversations/${id}/workspace?path=${encodeURIComponent(path)}`),
-  // Preview URLs are loaded by the browser (iframe/img), so they authenticate with
-  // the session cookie; the server answers with a sandbox CSP for HTML.
-  conversationArtifactPreviewUrl: (id: number, artifactId: number) =>
-    MOCK ? mockArtifactPreviewUrl() : `/api/conversations/${id}/artifacts/${artifactId}/preview`,
-  conversationFilePreviewUrl: (id: number, path: string) =>
-    MOCK ? mockArtifactPreviewUrl() : `/api/conversations/${id}/workspace/preview?path=${encodeURIComponent(path)}`,
+  // Preview URLs are loaded by the browser (sandboxed iframe / img / new page),
+  // where the SameSite=Strict session cookie is withheld by the opaque origin.
+  // Acquire a short-lived ticket through this authenticated API instead; the
+  // session JWT itself never appears in the returned URL.
+  conversationArtifactPreviewUrl: async (id: number, artifactId: number) => {
+    if (MOCK) return mockArtifactPreviewUrl();
+    const r = await post<{ preview_url: string }>(`/conversations/${id}/artifacts/${artifactId}/preview-ticket`, {});
+    return r.preview_url;
+  },
+  conversationFilePreviewUrl: async (id: number, path: string) => {
+    if (MOCK) return mockArtifactPreviewUrl();
+    const r = await post<{ preview_url: string }>(
+      `/conversations/${id}/workspace/preview-ticket?path=${encodeURIComponent(path)}`,
+      {},
+    );
+    return r.preview_url;
+  },
   conversationFileText: async (id: number, path: string) => {
     if (MOCK) return mockArtifactHtml();
     const token = getToken();
