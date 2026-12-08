@@ -102,7 +102,9 @@ command -v go >/dev/null 2>&1 || die "$(msg "Go not found (Go 1.26 or later requ
 
 ARTIFEX_GOSUMDB="${ARTIFEX_GOSUMDB:-sum.golang.org}"
 if [ -z "${ARTIFEX_BUILD_VERSION:-}" ]; then
-  if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if [ -f VERSION ]; then
+    ARTIFEX_BUILD_VERSION="$(cat VERSION)"
+  elif command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     ARTIFEX_BUILD_VERSION="$(git describe --tags --always --dirty)"
   else
     ARTIFEX_BUILD_VERSION="dev"

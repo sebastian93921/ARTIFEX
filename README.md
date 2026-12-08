@@ -186,8 +186,10 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 
 ### Option 4: build cross-platform release archives
 
-`build.sh` builds and embeds the frontend, strips debug info with the Go linker, and zips each
-release. Release mode builds Linux amd64/arm64, macOS amd64/arm64, and Windows amd64 by default:
+`VERSION` is the release version source for Docker builds, install.sh and release archives; the
+release workflow rejects tags that do not match it. `build.sh` builds and embeds the frontend,
+strips debug info with the Go linker, and zips each release. Release mode builds Linux amd64/arm64,
+macOS amd64/arm64, and Windows amd64 by default:
 
 ```bash
 ./build.sh --release

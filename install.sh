@@ -5,6 +5,7 @@
 # (ARTIFEX_LANGUAGE=ko also works) before running, e.g. ARTIFEX_LANGUAGE=ko ./install.sh
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
+APP_VERSION="$(cat VERSION)"
 
 LANG_SEL="${ARTIFEX_LANGUAGE:-${ARTIFEX_LANGUAGE:-en}}"
 case "$LANG_SEL" in ko|ko_*|ko-*|KO) LANG_SEL=ko ;; *) LANG_SEL=en ;; esac
@@ -56,7 +57,8 @@ install_docker(){
   info "$(msg 'Building ARTIFEX from this checkout…' '현재 소스로 ARTIFEX를 빌드합니다…')"
   # BuildKit's default bridge can time out on proxy.golang.org / npm through a
   # VPN or tunnel; build on the host network like the runtime.
-  docker build --network=host -t artifex:local .
+  docker build --network=host --build-arg "VERSION=${APP_VERSION}" \
+    -t "artifex:${APP_VERSION}" -t artifex:local .
   docker compose up -d
   ok "$(msg 'Started → http://localhost:8787' '시작 완료 → http://localhost:8787')"
   info "$(msg 'View logs: docker compose logs -f artifex' '로그 보기: docker compose logs -f artifex')"
@@ -109,10 +111,11 @@ JSON
     ( cd web && npm ci && npm run build:static )
     rm -rf server/webui/dist && cp -r web/out server/webui/dist
     info "$(msg 'Compiling the single binary with the frontend embedded…' '프런트엔드가 내장된 단일 바이너리를 컴파일합니다…')"
-    CGO_ENABLED=0 go build -tags embedui -trimpath -o artifex ./cmd/artifex
+    CGO_ENABLED=0 go build -tags embedui -trimpath \
+      -ldflags "-s -w -X main.version=${APP_VERSION}" -o artifex ./cmd/artifex
   else
     warn "$(msg 'npm not found: building the backend WITHOUT the embedded frontend (run npm run dev for the frontend)' 'npm을 찾지 못함: 프런트엔드 미내장 백엔드를 빌드합니다 (프런트엔드는 따로 npm run dev)')"
-    CGO_ENABLED=0 go build -o artifex ./cmd/artifex
+    CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=${APP_VERSION}" -o artifex ./cmd/artifex
   fi
   ok "$(msg 'Build complete → ./artifex' '컴파일 완료 → ./artifex')"
 

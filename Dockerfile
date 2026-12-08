@@ -9,13 +9,14 @@ RUN npm run build:static
 FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm AS backend
 ARG TARGETOS=linux
 ARG TARGETARCH
-ARG VERSION=2.3.0
+ARG VERSION
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend /src/web/out/ ./server/webui/dist/
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -tags embedui -trimpath \
+RUN VERSION="${VERSION:-$(cat VERSION)}" && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -tags embedui -trimpath \
     -ldflags "-s -w -X main.version=${VERSION}" -o /artifex ./cmd/artifex
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags "-s -w" -o /artifex-egress ./cmd/artifex-egress
