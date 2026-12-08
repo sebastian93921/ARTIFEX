@@ -368,6 +368,9 @@ server {
 
 ## Development
 
+The canonical development workflow — prerequisites, the two-terminal backend and frontend setup,
+tests, and the mock preview — is documented in **[DEVELOPMENT.md](DEVELOPMENT.md)**.
+
 ### Manual vulnerability retest
 
 The task-detail "Retest" tab paginates the task's vulnerabilities, shows each one's past
@@ -391,11 +394,6 @@ evidence and report are always kept. You can also set "Fixed" by hand from the s
 
 This version's history is viewed through the vulnerability detail and the session; it is not yet in
 the vulnerability report export or the task archive, and it is not auto-linked to a traffic capture.
-
-### Local run and tests
-
-For prerequisites, the two-terminal backend/frontend workflow, tests, and mock preview, see
-[DEVELOPMENT.md](DEVELOPMENT.md).
 
 ---
 

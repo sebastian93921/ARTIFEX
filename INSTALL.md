@@ -1,6 +1,6 @@
 # ARTIFEX installation and deployment
 
-This guide covers Docker-based installation, upgrades, rollback, and the release workflow. For local development without Docker, see [DEVELOPMENT.md](DEVELOPMENT.md).
+This guide covers Docker-based installation, upgrades, rollback, and the release workflow. For local development without Docker, see [Local development](#local-development).
 
 ## Choose an installation path
 
@@ -9,7 +9,7 @@ This guide covers Docker-based installation, upgrades, rollback, and the release
 | GHCR image | Normal installation or deploying a published version without compiling |
 | Source Docker build | Testing source changes or a commit without a published image |
 | `./install.sh` | Interactive first-time Docker or local-binary installation |
-| `DEVELOPMENT.md` | Backend and hot-reloading frontend from a source checkout without Docker |
+| Local development | Backend and hot-reloading frontend from a source checkout without Docker |
 
 For controlled deployments, use an exact version such as `2.3.0` or an image digest. Do not use `latest` as the deployment input.
 
@@ -100,7 +100,7 @@ Choose the Docker installation or local-binary installation. The Docker path als
 
 ## Local development
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for prerequisites, the two-terminal backend/frontend workflow, tests, and mock preview.
+Local development without Docker — prerequisites, the two-terminal backend and frontend workflow, tests, and the mock preview — is documented in **[DEVELOPMENT.md](DEVELOPMENT.md)**. That workflow starts the Go program directly rather than through `start.sh`, so backend changes take effect on restart.
 
 ## Verify the installation
 
