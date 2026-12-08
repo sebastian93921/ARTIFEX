@@ -394,18 +394,31 @@ the vulnerability report export or the task archive, and it is not auto-linked t
 
 ### Local run and tests
 
-Run the backend and frontend in separate terminals:
+Needs Go matching `go.mod`, Node.js/npm, and a reachable PostgreSQL configured in `config.json` or
+`ARTIFEX_PG_DSN`. Install the frontend dependencies once from the repository root:
 
 ```bash
-# Terminal 1: backend (requires config.json or ARTIFEX_PG_DSN)
-go run ./cmd/artifex -addr :8787 -proxy 127.0.0.1:8788
+cd web && npm ci && cd ..
+```
 
-# Terminal 2: frontend with hot reload at http://localhost:5173
+Then run the backend and the frontend in two separate terminals, both started from the repository
+root.
+
+**Terminal 1 — backend.** API on `:8787`, traffic-recording proxy on `127.0.0.1:8788` (without
+`-tags embedui` the frontend is not embedded):
+
+```bash
+go run ./cmd/artifex -addr :8787 -proxy 127.0.0.1:8788
+```
+
+**Terminal 2 — frontend.** Hot-reloading Next.js dev server on `http://localhost:3000`
+(`next dev`'s default port), with `/api` reverse-proxied to the backend at `AUTOPENTEST_API`
+(default `http://localhost:8787`):
+
+```bash
 cd web && npm run dev
 ```
 
-- Backend: `go run ./cmd/artifex` (without `-tags embedui` the frontend is not embedded)
-- Frontend: `cd web && npm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
 - Tests: `go test ./...` against a disposable PostgreSQL database (recipe in [AGENTS.md](AGENTS.md))
 - Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
