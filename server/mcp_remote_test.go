@@ -95,6 +95,21 @@ func TestMCPGatewayRequiresReadScopeAndForwardsTheCallersKey(t *testing.T) {
 		}
 	}
 
+	if w := mcpRequest(h, "POST", "Bearer "+read, ""); w.Code != 200 {
+		t.Fatalf("canonical /mcp: %d", w.Code)
+	}
+	<-rec.headers
+	// The trailing-slash form is served directly instead of a redirect that
+	// would drop the POST body.
+	slash := httptest.NewRequest("POST", "/mcp/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	slash.Header.Set("Authorization", "Bearer "+read)
+	slashRec := httptest.NewRecorder()
+	h.ServeHTTP(slashRec, slash)
+	if slashRec.Code != 200 {
+		t.Fatalf("/mcp/ redirect or failure: %d", slashRec.Code)
+	}
+	<-rec.headers
+
 	// A caller-supplied scope header is replaced, never trusted.
 	if w := mcpRequest(h, "POST", "Bearer "+read, "mcp:read,mcp:write"); w.Code != 200 {
 		t.Fatalf("read key: %d %s", w.Code, w.Body.String())
@@ -115,12 +130,12 @@ func TestMCPGatewayRequiresReadScopeAndForwardsTheCallersKey(t *testing.T) {
 	}
 
 	// X-API-Key is not an MCP credential, and neither header is passed through.
-	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{}`))
-	r.Header.Set("X-API-Key", read)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != 401 {
-		t.Fatalf("X-API-Key accepted on /mcp: %d", w.Code)
+	keyHeader := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{}`))
+	keyHeader.Header.Set("X-API-Key", read)
+	keyRec := httptest.NewRecorder()
+	h.ServeHTTP(keyRec, keyHeader)
+	if keyRec.Code != 401 {
+		t.Fatalf("X-API-Key accepted on /mcp: %d", keyRec.Code)
 	}
 }
 

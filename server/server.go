@@ -1052,6 +1052,7 @@ func (s *Server) Handler() http.Handler {
 	// Remote MCP is served from the application origin; the runtime behind it
 	// listens on loopback only. Auth is per request and scope-gated.
 	root.Handle("/mcp", s.mcpHandler())
+	root.Handle("/mcp/", s.mcpHandler())
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Keep the operator console out of cross-origin frames and referrers.
