@@ -75,6 +75,13 @@ func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 // and persists the first message. A finding row lock deduplicates simultaneous
 // clicks across clients; an existing active run is returned without dispatching.
 func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes string) (*FindingRetest, *Conversation, bool, error) {
+	return d.CreateFindingRetestWithParticipants(ctx, findingID, notes, nil)
+}
+
+// CreateFindingRetestWithParticipants is CreateFindingRetest for a joint retest:
+// participants carries the agents taking part, retester first, so the joint
+// conversation reuses the same retest lifecycle as the single-agent run.
+func (d *DB) CreateFindingRetestWithParticipants(ctx context.Context, findingID int64, notes string, participants []string) (*FindingRetest, *Conversation, bool, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, false, err
@@ -101,8 +108,8 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	if runes := []rune(title); len(runes) > 100 {
 		title = string(runes[:100])
 	}
-	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title) VALUES ($1,$2) RETURNING `+convCols,
-		FindingRetestAgentKey, locale.Text(locale.FromContext(ctx), "Retest #%d · %s", findingID, title)))
+	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,participants) VALUES ($1,$2,$3::jsonb) RETURNING `+convCols,
+		FindingRetestAgentKey, locale.Text(locale.FromContext(ctx), "Retest #%d · %s", findingID, title), participantsJSON(participants)))
 	if err != nil {
 		return nil, nil, false, err
 	}

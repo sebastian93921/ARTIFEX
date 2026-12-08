@@ -70,7 +70,8 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Notes string `json:"notes"`
+		Notes        string   `json:"notes"`
+		Participants []string `json:"participants"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
@@ -79,6 +80,22 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 	if utf8.RuneCountInString(req.Notes) > 4000 {
 		writeErr(w, 400, locale.Text(responseLanguage(w), "Retest notes must not exceed 4000 characters"))
 		return
+	}
+	// A joint retest keeps the retester as the primary agent (it owns the retest
+	// lifecycle tools) and adds at most two more agents for the evidence pass.
+	participants, err := s.chatParticipants(pg, req.Participants, responseLanguage(w))
+	if err != nil {
+		writeChatParticipantsError(w, err)
+		return
+	}
+	if len(participants) > 1 {
+		if !slices.Contains(participants, db.FindingRetestAgentKey) {
+			writeErr(w, 400, locale.Text(responseLanguage(w), "A joint retest must include the retest agent"))
+			return
+		}
+		participants = append([]string{db.FindingRetestAgentKey}, slices.DeleteFunc(slices.Clone(participants), func(key string) bool {
+			return key == db.FindingRetestAgentKey
+		})...)
 	}
 	f, err := pg.GetFinding(id)
 	if err != nil {
@@ -117,7 +134,7 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, locale.Text(responseLanguage(w), "Service is stopping"))
 		return
 	}
-	retest, conv, created, err := pg.CreateFindingRetest(r.Context(), id, req.Notes)
+	retest, conv, created, err := pg.CreateFindingRetestWithParticipants(r.Context(), id, req.Notes, participants)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 404, locale.Text(responseLanguage(w), "finding not found"))
 		return

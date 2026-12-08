@@ -4,6 +4,9 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 
 ## Latest changes
 
+### Added
+- Joint chat conversations: a new chat can mention 2–3 registered agents (for example `@[Penetration Tester]` and `@[Finding retest]`) to run a bounded, evidence-based discussion on the same target or finding. Participants are validated against the agent registry, persisted with the conversation, and each keeps its own session and tools. The coordinator runs one evidence pass per participant, one review/rebuttal pass, and a single adjudication that states the final severity with its rationale; forwarding between agents is truncated and the discussion never loops. Finding retests can start as a joint retest, where the retest agent records the reproduced/fixed/inconclusive verdict and evidence through the existing retest lifecycle. Existing single-agent conversations and retests are unchanged.
+
 ### Fixed
 - Sandbox egress proxy MTU: `ARTIFEX_SANDBOX_MTU` is honored again. When set, the egress proxy gets a per-sandbox upstream network created at that MTU (removed with the sandbox) instead of joining podman's shared 1500-byte bridge, so TLS handshakes no longer stall on hosts whose real egress path is smaller (for example a 1280-byte WireGuard/Tailscale tunnel). Unset keeps the shared network. Port of upstream `349d3289` onto the 2.3.x sandbox rewrite.
 
