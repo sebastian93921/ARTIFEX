@@ -325,3 +325,94 @@ func TestAPIKeyManagementLifecycle(t *testing.T) {
 		t.Fatalf("anonymous management: %d", w.Code)
 	}
 }
+
+// TestAPIKeyFindingOwnershipIsolation covers the exploration finding surface an
+// mcp:read key can reach. List, detail, ?task= and ?task_id= stay inside the key
+// owner's tasks, and a finding without a task (never assigned, or retained after
+// its task was deleted) carries no ownership metadata, so a key never reads it.
+func TestAPIKeyFindingOwnershipIsolation(t *testing.T) {
+	s := keyTestServer(t)
+	h := s.Handler()
+	jwtToken, _ := signJWT(s.jwtKey)
+	w := keyRequest(t, h, "POST", "/api/api-keys", jwtToken, `{"scopes":["mcp:read"]}`)
+	var k struct{ Key string }
+	if err := json.Unmarshal(w.Body.Bytes(), &k); err != nil || k.Key == "" {
+		t.Fatalf("key: %d %s", w.Code, w.Body.String())
+	}
+	own, err := s.m.CreateTask("owned findings fixture", "no scans", nil, 0, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := s.m.CreateTask("foreign findings fixture", "no scans", nil, 0, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tasks SET owner='someone-else' WHERE id=$1`, foreign.ID); err != nil {
+		t.Fatal(err)
+	}
+	ownID, _ := strconv.ParseInt(own.ID, 10, 64)
+	foreignID, _ := strconv.ParseInt(foreign.ID, 10, 64)
+	add := func(taskID int64, name string) int64 {
+		t.Helper()
+		id, err := s.m.pg.AddFinding(taskID, 0, "api-key-owner", name, "high", "summary", "evidence", "apikey-owner-test", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	add(ownID, "owned finding")
+	add(foreignID, "foreign finding")
+	unassigned := add(0, "unassigned finding")
+
+	// Paginated list.
+	w = keyRequest(t, h, "GET", "/api/exploration/findings?page=1&limit=20", k.Key, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "owned finding") {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "foreign finding") || strings.Contains(w.Body.String(), "unassigned finding") {
+		t.Fatalf("list leaked another owner: %s", w.Body.String())
+	}
+	// Raw dashboard array (no page/limit) is the same surface.
+	w = keyRequest(t, h, "GET", "/api/exploration/findings", k.Key, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "owned finding") ||
+		strings.Contains(w.Body.String(), "foreign finding") || strings.Contains(w.Body.String(), "unassigned finding") {
+		t.Fatalf("raw list: %d %s", w.Code, w.Body.String())
+	}
+	// Task-node view and the standalone task filter both refuse a foreign task.
+	for _, path := range []string{
+		"/api/exploration/findings?task=" + foreign.ID,
+		"/api/exploration/findings?page=1&limit=20&task_id=" + foreign.ID,
+	} {
+		if w = keyRequest(t, h, "GET", path, k.Key, ""); w.Code != 404 {
+			t.Fatalf("foreign %s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	for _, path := range []string{
+		"/api/exploration/findings?task=" + own.ID,
+		"/api/exploration/findings?page=1&limit=20&task_id=" + own.ID,
+	} {
+		if w = keyRequest(t, h, "GET", path, k.Key, ""); w.Code != 200 {
+			t.Fatalf("owned %s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	// Detail by id.
+	detail := func(id int64, query string) *httptest.ResponseRecorder {
+		return keyRequest(t, h, "GET", "/api/exploration/findings/"+strconv.FormatInt(id, 10)+query, k.Key, "")
+	}
+	if w = detail(ownID, ""); w.Code != 200 {
+		t.Fatalf("owned detail: %d %s", w.Code, w.Body.String())
+	}
+	if w = detail(foreignID, ""); w.Code != 404 {
+		t.Fatalf("foreign detail: %d %s", w.Code, w.Body.String())
+	}
+	if w = detail(unassigned, ""); w.Code != 404 {
+		t.Fatalf("unassigned detail: %d %s", w.Code, w.Body.String())
+	}
+	// context_task probes task provenance, so it is ownership-checked too.
+	if w = detail(ownID, "?context_task="+foreign.ID); w.Code != 404 {
+		t.Fatalf("foreign context_task: %d %s", w.Code, w.Body.String())
+	}
+	if w = detail(ownID, "?context_task="+own.ID); w.Code != 200 {
+		t.Fatalf("owned context_task: %d %s", w.Code, w.Body.String())
+	}
+}

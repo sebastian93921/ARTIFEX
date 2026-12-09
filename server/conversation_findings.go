@@ -57,8 +57,8 @@ func (s *Server) conversationFindingTools(langs ...locale.Lang) []actool.CoreToo
 						return actool.Errorf(locale.Text(lang, "Invalid severity: %s", severity)), nil
 					}
 				}
-				if a.Status != "" && !db.ValidFindingStatus(a.Status) {
-					return actool.Errorf(locale.Text(lang, "Invalid finding status: %s", a.Status)), nil
+				if a.Status != "" && !db.ValidFindingStatus(strings.TrimSpace(a.Status)) {
+					return actool.Errorf(locale.Text(lang, "Invalid finding status: %s", strings.TrimSpace(a.Status))), nil
 				}
 				if utf8.RuneCountInString(a.Query) > 200 {
 					return actool.Errorf(locale.Text(lang, "The search keyword must not exceed 200 characters")), nil

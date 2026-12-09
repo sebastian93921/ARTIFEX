@@ -88,8 +88,8 @@ func (d *DB) EnqueueConversationRetests(ctx context.Context, parentID int64, fin
 	}
 	var active int
 	var maxPosition int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*), COALESCE(MAX(position),0) FROM conversation_retest_queue
-		WHERE parent_conversation_id=$1 AND status IN ('pending','running')`, parentID).Scan(&active, &maxPosition); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE status IN ('pending','running')), COALESCE(MAX(position),0)
+		FROM conversation_retest_queue WHERE parent_conversation_id=$1`, parentID).Scan(&active, &maxPosition); err != nil {
 		return nil, nil, nil, err
 	}
 	var ids []int64
@@ -286,12 +286,12 @@ func (d *DB) StopQueuedConversationRetests(ctx context.Context, parentID int64, 
 	return pending, running, conversations, rows.Err()
 }
 
-// ChildConversationIDs lists the child threads queued under a parent, so deleting
-// the parent can abort their in-flight runs before the cascade removes the rows.
+// ChildConversationIDs lists the child threads a parent owns. A conversation
+// linked from a skipped queue row belongs to whoever started the retest that was
+// already active (an operator's manual retest or another parent's child), so it
+// is deliberately not included: deleting this parent must not abort it.
 func (d *DB) ChildConversationIDs(parentID int64) ([]int64, error) {
-	rows, err := d.Query(`SELECT conversation_id FROM conversation_retest_queue
-		WHERE parent_conversation_id=$1 AND conversation_id IS NOT NULL
-		UNION SELECT id FROM conversations WHERE parent_conversation_id=$1`, parentID)
+	rows, err := d.Query(`SELECT id FROM conversations WHERE parent_conversation_id=$1 ORDER BY id`, parentID)
 	if err != nil {
 		return nil, err
 	}

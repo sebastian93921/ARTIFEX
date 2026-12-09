@@ -229,13 +229,21 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cancelConversation(c.ID)
-	s.cancelChildConversations(c.ID)
+	children := s.cancelChildConversations(c.ID)
+	for _, child := range children {
+		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == child })
+	}
 	s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == c.ID })
 	if err := pg.DeleteConversation(c.ID); err != nil {
 		writeError(w, 500, err)
 		return
 	}
 	s.removeConversationWorkspace(c.ID)
+	// The cascade removed the owned child rows, so their workspaces would
+	// otherwise leak on disk.
+	for _, child := range children {
+		s.removeConversationWorkspace(child)
+	}
 	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
@@ -304,9 +312,13 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf(locale.Text(responseLanguage(w), "ids must contain between 1 and %d entries"), maxConversationDeleteBatch))
 		return
 	}
+	children := make(map[int64][]int64, len(ids))
 	for _, id := range ids {
 		s.cancelConversation(id)
-		s.cancelChildConversations(id)
+		children[id] = s.cancelChildConversations(id)
+		for _, child := range children[id] {
+			s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == child })
+		}
 		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == id })
 	}
 	deleted, err := pg.DeleteConversations(ids)
@@ -318,6 +330,10 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	for _, id := range deleted {
 		deletedSet[id] = struct{}{}
 		s.removeConversationWorkspace(id)
+		// Owned children disappeared with the cascade; their workspaces did not.
+		for _, child := range children[id] {
+			s.removeConversationWorkspace(child)
+		}
 	}
 	items := make([]conversationDeleteItem, 0, len(ids))
 	for _, id := range ids {
@@ -432,6 +448,34 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	msg := strings.TrimSpace(req.Message)
+	if msg == "" && len(req.Attachments) == 0 {
+		writeErr(w, 400, locale.Text(responseLanguage(w), "Message is required"))
+		return
+	}
+	busyKey := s.convBusyKey(c.ID)
+	// Admission is taken BEFORE the participant roster is read: the expansion then
+	// validates and persists the same state no competing turn can change underneath
+	// it, and a rejected request never mutates the transcript.
+	if !s.admitConversationRun(busyKey) {
+		writeErr(w, 409, locale.Text(responseLanguage(w), "This conversation is processing the previous message; please wait"))
+		return
+	}
+	admitted := true
+	defer func() {
+		if admitted {
+			s.releaseConversationRun(busyKey)
+		}
+	}()
+	fresh, err := pg.GetConversation(c.ID)
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	if fresh == nil {
+		writeErr(w, 404, locale.Text(responseLanguage(w), "conversation not found"))
+		return
+	}
+	c = fresh
 	// Preserve visible tags, and let newly mentioned agents join this chat.
 	selection, err := s.participantsForMessage(pg, c, msg, locale.FromContext(r.Context()))
 	if err != nil {
@@ -468,33 +512,18 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// conversation's chosen profile before falling back to the global config, so a
 	// conversation that picked a valid LLM is not rejected just because no global
 	// config is active. A direct mention preflights the SELECTED agent, not the
-	// primary, and leaves a visible error when that agent cannot run.
+	// primary, and rejects the request without writing to the transcript.
 	preflight := c
 	if directKey != "" {
 		preflight = &db.Conversation{AgentKey: directKey, LLMProfileID: c.LLMProfileID}
 	}
 	if s.resolveChatAgent(preflight) == nil {
-		reason := s.chatUnavailableReason(locale.FromRequest(r))
-		if directKey != "" {
-			message := fmt.Sprintf("Selected agent %s: %s", directKey, reason)
-			_, _ = pg.AppendConvActivity(c.ID, db.Activity{
-				Worker: directKey, Kind: "text", IsError: true, Summary: message, Detail: message,
-			})
-		}
-		writeErr(w, 503, reason)
+		writeErr(w, 503, s.chatUnavailableReason(locale.FromRequest(r)))
 		return
 	}
 
-	busyKey := s.convBusyKey(c.ID)
-	if !s.admitConversationRun(busyKey) {
-		writeErr(w, 409, locale.Text(responseLanguage(w), "This conversation is processing the previous message; please wait"))
-		return
-	}
 	if participantsChanged {
 		if err := pg.UpdateConversationParticipants(c.ID, participants); err != nil {
-			s.chatMu.Lock()
-			delete(s.chatBusy, busyKey)
-			s.chatMu.Unlock()
 			writeError(w, 500, err)
 			return
 		}
@@ -530,6 +559,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
 	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
 	request := withDirectAgentKey(r.Context(), directKey)
+	admitted = false // the background turn now owns the in-flight marker
 	s.runConversationWithContext(request, c, composeAgentMessageForLanguage(agentMessage, req.Attachments, baseDir, locale.FromContext(r.Context())), busyKey, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
@@ -657,6 +687,12 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	if ctx.Err() != nil {
 		return
 	}
+	if c.AgentKey == db.ChainAnalystAgentKey {
+		// Chain analysis is read/analysis-only: no shell, file writes, WebFetch or
+		// MCP tools for any participant, matching the documented no-probing
+		// guarantee for this conversation type.
+		ctx = agent.WithAnalysisOnly(ctx)
+	}
 	agentKey := c.AgentKey
 	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
 	agentConversation := c
@@ -699,6 +735,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	ws, wsErr := s.openConversationWorkspace(c.ID, true)
 	if wsErr != nil {
 		finishReason = fmt.Sprintf("Conversation workspace is unavailable: %v", wsErr)
+		chainReason = finishReason
 		_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: agentKey, Kind: "text", IsError: true,
 			Summary: finishReason, Detail: finishReason})
 		return

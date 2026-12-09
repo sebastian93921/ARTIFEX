@@ -145,6 +145,11 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		// save a retest verdict.
 		adjudicationCtx = withRetestAdjudication(ctx, c.ID, adjudicator.Key)
 	}
+	if adjudicator.Key == db.ChainAnalystAgentKey {
+		// Mark the analyst's adjudication phase: the only joint phase allowed to
+		// save a chain conclusion.
+		adjudicationCtx = withChainAdjudication(adjudicationCtx, c.ID, adjudicator.Key)
+	}
 	if _, err := run(adjudicationCtx, adjudicator, adjudicationPrompt(lang, adjudicator, participants, evidence, reviews, msg)); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

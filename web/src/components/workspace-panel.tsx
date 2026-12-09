@@ -202,6 +202,14 @@ export function WorkspacePanel({
     }
   }
 
+  async function downloadArtifact(artifact: ConversationArtifact) {
+    try {
+      await api.downloadConversationArtifact(conversationId, artifact.id, artifact.name);
+    } catch (e) {
+      toast.error(swt("interface.m2936", { p0: (e as Error).message }));
+    }
+  }
+
   async function clean() {
     if (cleaning) return;
     setCleaning(true);
@@ -283,64 +291,64 @@ export function WorkspacePanel({
             <div className="text-muted-foreground px-1 pb-1 text-[10px] font-medium tracking-wide uppercase">
               {swt("interface.m2941")}
             </div>
-            {artifacts.map((artifact) => (
-              <div key={artifact.id} className="flex min-w-0 items-center gap-1.5 rounded px-1 py-1 hover:bg-accent/60">
-                <button
-                  type="button"
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                  title={`${artifact.path} · ${humanMime(artifact.mime)}`}
-                  onClick={() => {
-                    setPreview({
-                      name: artifact.name,
-                      title: artifact.title,
-                      path: artifact.path,
-                      artifactId: artifact.id,
-                      mime: artifact.mime,
-                      preview: artifact.preview,
-                    });
-                    setPreviewOpen(true);
-                  }}
+            {artifacts.map((artifact) => {
+              const previewTarget: PreviewTarget = {
+                name: artifact.name,
+                title: artifact.title,
+                path: artifact.path,
+                artifactId: artifact.id,
+                mime: artifact.mime,
+                preview: artifact.preview,
+              };
+              const previewable = isPreviewable(previewKindFor(artifact.name, artifact.preview));
+              const select = () => {
+                if (!previewable) {
+                  void downloadArtifact(artifact);
+                  return;
+                }
+                setPreview(previewTarget);
+                setPreviewOpen(true);
+              };
+              return (
+                <div
+                  key={artifact.id}
+                  className="flex min-w-0 items-center gap-1.5 rounded px-1 py-1 hover:bg-accent/60"
                 >
-                  <FileCodeIcon className="size-3.5 shrink-0 text-primary" />
-                  <span className="min-w-0 flex-1 truncate text-xs">{artifact.title || artifact.name}</span>
-                  <span className="text-muted-foreground shrink-0 text-[10px] tabular-nums">
-                    {formatBytes(artifact.size)}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="text-muted-foreground hover:text-foreground shrink-0"
-                  title={swt("interface.m2918")}
-                  aria-label={`${swt("interface.m2918")} ${artifact.name}`}
-                  onClick={() => {
-                    setPreview({
-                      name: artifact.name,
-                      title: artifact.title,
-                      path: artifact.path,
-                      artifactId: artifact.id,
-                      mime: artifact.mime,
-                      preview: artifact.preview,
-                    });
-                    setPreviewOpen(true);
-                  }}
-                >
-                  <EyeIcon className="size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  className="text-muted-foreground hover:text-foreground shrink-0"
-                  title={swt("interface.m2919")}
-                  aria-label={`${swt("interface.m2919")} ${artifact.name}`}
-                  onClick={() =>
-                    void api
-                      .downloadConversationArtifact(conversationId, artifact.id, artifact.name)
-                      .catch((e: Error) => toast.error(swt("interface.m2936", { p0: e.message })))
-                  }
-                >
-                  <DownloadIcon className="size-3.5" />
-                </button>
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    title={`${artifact.path} · ${humanMime(artifact.mime)}`}
+                    onClick={select}
+                  >
+                    <FileCodeIcon className="size-3.5 shrink-0 text-primary" />
+                    <span className="min-w-0 flex-1 truncate text-xs">{artifact.title || artifact.name}</span>
+                    <span className="text-muted-foreground shrink-0 text-[10px] tabular-nums">
+                      {formatBytes(artifact.size)}
+                    </span>
+                  </button>
+                  {previewable && (
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground shrink-0"
+                      title={swt("interface.m2918")}
+                      aria-label={`${swt("interface.m2918")} ${artifact.name}`}
+                      onClick={select}
+                    >
+                      <EyeIcon className="size-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="text-muted-foreground hover:text-foreground shrink-0"
+                    title={swt("interface.m2919")}
+                    aria-label={`${swt("interface.m2919")} ${artifact.name}`}
+                    onClick={() => void downloadArtifact(artifact)}
+                  >
+                    <DownloadIcon className="size-3.5" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 

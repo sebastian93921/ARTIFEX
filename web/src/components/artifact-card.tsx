@@ -22,6 +22,7 @@ import {
   formatBytes,
   humanMime,
   isPreviewable,
+  openPreviewTicket,
   type PreviewKind,
   previewKindFor,
   previewRequestKey,
@@ -207,6 +208,20 @@ export function FilePreviewDialog({
     }
   }
 
+  // Every click mints its own ticket; the dialog's url expires after two minutes.
+  async function openInNewPage() {
+    const current = latestTarget.current;
+    if (!current) return;
+    try {
+      await openPreviewTicket(
+        () => previewUrl(conversationId, current),
+        (fresh) => void openPreviewPage(fresh),
+      );
+    } catch (e) {
+      toast.error(swt("interface.m2936", { p0: (e as Error).message }));
+    }
+  }
+
   // renderPreviewContent resolves the body without a nested ternary: ticket
   // failure first, then the spinner until the ticket arrives, then the file.
   function renderPreviewContent() {
@@ -239,7 +254,7 @@ export function FilePreviewDialog({
           <span className="text-muted-foreground text-xs">{target ? fileTypeLabel(target.name) : ""}</span>
           <div className="flex items-center gap-2">
             {kind === "html" && (
-              <Button variant="outline" size="sm" onClick={() => url && void openPreviewPage(url)} disabled={!url}>
+              <Button variant="outline" size="sm" onClick={() => void openInNewPage()}>
                 <ExternalLinkIcon data-icon="inline-start" />
                 {swt("interface.m2920")}
               </Button>

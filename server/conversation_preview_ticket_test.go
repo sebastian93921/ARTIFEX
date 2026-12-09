@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -337,4 +338,52 @@ func tamperTicket(ticket string) string {
 		b[last] = 'A'
 	}
 	return string(b)
+}
+
+// TestPreviewTicketMintFollowsWorkspaceSymlinks is the M4 regression: minting
+// resolves through the pinned workspace root exactly like the serving path, so a
+// symlinked conversation root is a 400 and a link to a download-only target is a
+// 415 instead of a ticket.
+func TestPreviewTicketMintFollowsWorkspaceSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges")
+	}
+	s, h, pg := previewTicketServer(t)
+	conv := createTestConversation(t, pg)
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := s.conversationWorkspaceDir(conv.ID)
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "payload.bin"), []byte{0x00, 0x01}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../payload.bin", filepath.Join(root, "sub", "fake.html")); err != nil {
+		t.Fatal(err)
+	}
+	if rec := previewHTTP(h, http.MethodPost, convPath(conv.ID, "/workspace/preview-ticket?path=sub/fake.html"), tok); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("symlinked download-only mint = %d %s", rec.Code, rec.Body.String())
+	}
+
+	linked := createTestConversation(t, pg)
+	linkedRoot := s.conversationWorkspaceDir(linked.ID)
+	realRoot := linkedRoot + "-real"
+	if err := os.MkdirAll(filepath.Dir(linkedRoot), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(realRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realRoot, "report.html"), []byte("<h1>r</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realRoot, linkedRoot); err != nil {
+		t.Fatal(err)
+	}
+	if rec := previewHTTP(h, http.MethodPost, convPath(linked.ID, "/workspace/preview-ticket?path=report.html"), tok); rec.Code != http.StatusBadRequest {
+		t.Fatalf("symlinked workspace root mint = %d %s", rec.Code, rec.Body.String())
+	}
 }

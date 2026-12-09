@@ -25,16 +25,32 @@ mcp_pid=0
 # published. Dependencies are installed by the image (or `npm ci` in
 # adapters/agent for a source/ZIP install); without them /mcp reports 503.
 MCP_PORT="${ARTIFEX_MCP_PORT:-8790}"
+# Per-boot loopback secret: the app proves every proxied /mcp request came through
+# it, so a local process cannot drive the sidecar directly. An unwritable file
+# leaves the handshake disabled rather than breaking /mcp.
+if [ -z "${ARTIFEX_MCP_LOCAL_SECRET_FILE:-}" ]; then
+	ARTIFEX_MCP_LOCAL_SECRET_FILE="${TMPDIR:-/tmp}/artifex-mcp-$(id -u)-$$.secret"
+fi
+if [ ! -s "$ARTIFEX_MCP_LOCAL_SECRET_FILE" ]; then
+	if command -v openssl >/dev/null 2>&1; then
+		openssl rand -hex 32 >"$ARTIFEX_MCP_LOCAL_SECRET_FILE" 2>/dev/null || true
+	else
+		od -An -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' | cut -c1-64 >"$ARTIFEX_MCP_LOCAL_SECRET_FILE" || true
+	fi
+	chmod 600 "$ARTIFEX_MCP_LOCAL_SECRET_FILE" 2>/dev/null || true
+fi
+export ARTIFEX_MCP_LOCAL_SECRET_FILE
 app_port() {
 	addr=":8787"
 	prev=""
 	for arg in "$@"; do
 		case "$arg" in
-			-addr=*) addr="${arg#-addr=}" ;;
+			-addr=*|--addr=*) addr="${arg#*addr=}" ;;
+			-addr|--addr) prev="$arg" ; continue ;;
 			-*) ;;
-			*) [ "$prev" = "-addr" ] && addr="$arg" ;;
+			*) if [ "$prev" = "-addr" ] || [ "$prev" = "--addr" ]; then addr="$arg"; fi ;;
 		esac
-		prev="$arg"
+		prev=""
 	done
 	printf '%s' "${addr##*:}"
 }
@@ -74,15 +90,39 @@ trap 'stop_mcp' EXIT
 start_mcp "$@"
 
 delay=1
+mcp_delay=1
+mcp_restart_at=0
 while :; do
 	"$BIN" "$@" &
 	child=$!
 
+	# Poll both children: a plain `wait` would block sidecar restarts until the
+	# app exits, so the loop re-checks both once per second.
+	while kill -0 "$child" 2>/dev/null; do
+		[ "$stopping" -eq 1 ] && break
+		now=$(date +%s)
+		if [ "$mcp_pid" -ne 0 ] && ! kill -0 "$mcp_pid" 2>/dev/null; then
+			wait "$mcp_pid" 2>/dev/null || true
+			mcp_pid=0
+			mcp_restart_at=$((now + mcp_delay))
+			echo "[ARTIFEX] $(msg "MCP runtime exited; restarting in ${mcp_delay}s" "MCP 런타임이 종료되어 ${mcp_delay}초 후 다시 시작")" >&2
+			mcp_delay=$((mcp_delay * 2))
+			[ "$mcp_delay" -gt "$MAX_DELAY" ] && mcp_delay=$MAX_DELAY
+		fi
+		if [ "$mcp_pid" -eq 0 ] && [ "$mcp_restart_at" -ne 0 ] && [ "$now" -ge "$mcp_restart_at" ]; then
+			mcp_restart_at=0
+			start_mcp "$@"
+		fi
+		sleep 1
+	done
+
 	wait "$child"
 	code=$?
 	if [ "$code" -gt 128 ]; then
-		wait "$child"
-		code=$?
+		# A trapped signal can interrupt wait; recover the real status once.
+		wait "$child" 2>/dev/null
+		retry=$?
+		[ "$retry" -ne 127 ] && code=$retry
 	fi
 	child=0
 
@@ -98,6 +138,11 @@ while :; do
 			;;
 		"$RESTART_CODE")
 			echo "[ARTIFEX] $(msg "Restart requested (applying update)…" "다시 시작 요청 (업데이트 적용 중)…")"
+			# A replaced adapter is only loaded by a fresh node process.
+			stop_mcp
+			start_mcp "$@"
+			mcp_delay=1
+			mcp_restart_at=0
 			delay=1
 			;;
 		*)

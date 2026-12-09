@@ -316,6 +316,13 @@ func (s *Server) participantsForMessage(pg *db.DB, c *db.Conversation, message s
 		if r != nil {
 			return participantMessage{}, invalidParticipantf("Participants are fixed when a retest starts; start a new retest to include %s", ref.Name)
 		}
+		chain, err := pg.ChainAnalysisForConversation(context.Background(), c.ID)
+		if err != nil {
+			return participantMessage{}, err
+		}
+		if chain != nil {
+			return participantMessage{}, invalidParticipantf("Participants are fixed when a chain analysis starts; start a new analysis to include %s", ref.Name)
+		}
 		if len(next) >= maxChatParticipants {
 			return participantMessage{}, invalidParticipantf("A joint conversation supports at most %d agents", maxChatParticipants)
 		}

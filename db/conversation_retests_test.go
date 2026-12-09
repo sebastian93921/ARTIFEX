@@ -371,3 +371,69 @@ func TestQueuedRetestCreationRefusesStoppedItem(t *testing.T) {
 		t.Fatalf("stopped item still created a child retest: %+v err=%v", rows, err)
 	}
 }
+
+// TestEnqueueKeepsQueuePositionAcrossCompletedBatches is the M3 regression: a
+// later batch continues the position sequence instead of restarting at 1, so the
+// API and the child-retest panel never render two items with the same badge.
+func TestEnqueueKeepsQueuePositionAcrossCompletedBatches(t *testing.T) {
+	d, parent := queuedRetestDB(t)
+	ctx := t.Context()
+	first := queuedTestFindings(t, d, 2)
+	if _, _, _, err := d.EnqueueConversationRetests(ctx, parent, first, "", MaxQueuedFindingRetests); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range queuedStatuses(t, d, parent) {
+		if err := d.FinishConversationRetest(item.ID, "completed", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second := queuedTestFindings(t, d, 2)
+	if _, _, _, err := d.EnqueueConversationRetests(ctx, parent, second, "", MaxQueuedFindingRetests); err != nil {
+		t.Fatal(err)
+	}
+	items := queuedStatuses(t, d, parent)
+	if len(items) != 4 {
+		t.Fatalf("queue rows = %d, want 4", len(items))
+	}
+	for i, item := range items {
+		if want := i + 1; item.Position != want {
+			t.Fatalf("row %d position = %d, want %d (%v)", i, item.Position, want, item.FindingID)
+		}
+	}
+}
+
+// TestChildConversationIDsExcludesExternallyLinkedRetests is the M2 regression:
+// only conversations the parent owns are returned, so deleting the parent cannot
+// cancel a retest that another conversation or an operator already started.
+func TestChildConversationIDsExcludesExternallyLinkedRetests(t *testing.T) {
+	d, parent := queuedRetestDB(t)
+	ctx := t.Context()
+	owned, err := d.CreateConversation("auto", "owned child", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	external, err := d.CreateConversation("auto", "external retest", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM conversations WHERE id=$1`, external.ID) })
+	if _, err := d.Exec(`UPDATE conversations SET parent_conversation_id=$1 WHERE id=$2`, parent, owned.ID); err != nil {
+		t.Fatal(err)
+	}
+	ids := queuedTestFindings(t, d, 1)
+	queued, _, _, err := d.EnqueueConversationRetests(ctx, parent, ids, "", MaxQueuedFindingRetests)
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("enqueue: %v %v", queued, err)
+	}
+	// A skipped row links the retest that was already active for the finding.
+	if _, err := d.Exec(`UPDATE conversation_retest_queue SET status='skipped', conversation_id=$2, finished_at=now() WHERE id=$1`, queued[0].ID, external.ID); err != nil {
+		t.Fatal(err)
+	}
+	children, err := d.ChildConversationIDs(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 1 || children[0] != owned.ID {
+		t.Fatalf("child ids = %v, want only the owned child %d", children, owned.ID)
+	}
+}

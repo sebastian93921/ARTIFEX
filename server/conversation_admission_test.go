@@ -237,7 +237,7 @@ func TestDirectSelfMentionAfterExpansionResumesLegacyTranscript(t *testing.T) {
 
 // TestDirectSendPrefightsSelectedAgent is the M4 regression: preflight must
 // resolve the agent named by the direct mention with the conversation's profile,
-// not the primary agent, and report a visible error when that agent cannot run.
+// not the primary agent, and reject the request without writing to the transcript.
 func TestDirectSendPrefightsSelectedAgent(t *testing.T) {
 	s, _ := newRetestServer(t)
 	mustTestAgent(t, s, "pentester", "Penetration Tester")
@@ -270,12 +270,8 @@ func TestDirectSendPrefightsSelectedAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) == 0 {
-		t.Fatal("selected-agent failure left no activity")
-	}
-	last := items[len(items)-1]
-	if last.Worker != "retester" || !last.IsError || !strings.Contains(last.Summary, "retester") {
-		t.Fatalf("selected-agent error activity = %+v", last)
+	if len(items) != 0 {
+		t.Fatalf("rejected direct send mutated the transcript: %+v", items)
 	}
 }
 

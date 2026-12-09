@@ -48,10 +48,6 @@ func TestAgentAdapterE2E(t *testing.T) {
 	if _, err := m.pg.Exec("UPDATE mcp_servers SET enabled=false"); err != nil {
 		t.Fatal(err)
 	}
-	findingID, err := m.pg.AddFinding(0, 0, "fixture", "adapter fixture", "high", "SIMULATED adapter finding", "SIMULATED local evidence; no target was tested.", "fixture", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dir := t.TempDir()
@@ -106,6 +102,28 @@ func TestAgentAdapterE2E(t *testing.T) {
 	if _, err := m.pg.ExecContext(ctx, `UPDATE tasks SET owner='someone-else' WHERE id=$1`, foreign.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The readable finding belongs to an ARTIFEX-owned task: exploration findings
+	// are owner-scoped for API keys, so an unassigned fixture would 404 by design.
+	owned, err := m.CreateTask("adapter fixture task", "no scans", nil, 0, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedID, err := strconv.ParseInt(owned.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findingID, err := m.pg.AddFinding(ownedID, 0, "fixture", "adapter fixture", "high", "SIMULATED adapter finding", "SIMULATED local evidence; no target was tested.", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignID, err := strconv.ParseInt(foreign.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignFindingID, err := m.pg.AddFinding(foreignID, 0, "fixture", "foreign adapter fixture", "high", "SIMULATED foreign finding", "SIMULATED foreign evidence", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Start the MCP runtime on an ephemeral loopback port and point /mcp at it.
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
@@ -155,6 +173,7 @@ func TestAgentAdapterE2E(t *testing.T) {
 	command.Env = append(os.Environ(), "ARTIFEX_E2E_URL="+httpServer.URL,
 		"ARTIFEX_E2E_KEYS="+string(keys), "ARTIFEX_E2E_PASSWORD="+password,
 		"ARTIFEX_E2E_FINDING_ID="+strconv.FormatInt(findingID, 10),
+		"ARTIFEX_E2E_FOREIGN_FINDING_ID="+strconv.FormatInt(foreignFindingID, 10),
 		"ARTIFEX_E2E_FOREIGN_TASK_ID="+foreign.ID)
 	output, err := command.CombinedOutput()
 	t.Log(string(output))

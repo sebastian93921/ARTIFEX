@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/sebastianmkk/artifex/agent"
 	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/intercept"
 	"github.com/sebastianmkk/artifex/locale"
@@ -194,6 +195,9 @@ func (s *Server) chainAnalysisTools(langs ...locale.Lang) []actool.CoreTool {
 				}
 				if analysis == nil {
 					return actool.Errorf(locale.Text(locale.FromContext(ctx), "This conversation has no chain analysis; start one from finding details")), nil
+				}
+				if err := s.authorizeChainResult(ctx, convID); err != nil {
+					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
 				}
 				lang := locale.FromContext(ctx)
 				if normalized, err := normalizeChainResult(&req, analysis, lang); err != nil {
@@ -410,6 +414,59 @@ func (s *Server) chainParticipantDefaults(pg *db.DB) []string {
 	return out
 }
 
+// chainAdjudication marks the chain analyst's final adjudication phase on the run
+// context, so the conclusion tool can distinguish it from the evidence and review
+// passes of the same joint turn.
+type chainAdjudication struct {
+	conversationID int64
+	agentKey       string
+}
+
+type chainAdjudicationKey struct{}
+
+func withChainAdjudication(ctx context.Context, conversationID int64, agentKey string) context.Context {
+	return context.WithValue(ctx, chainAdjudicationKey{}, chainAdjudication{conversationID: conversationID, agentKey: agentKey})
+}
+
+func chainAdjudicationFromContext(ctx context.Context) (chainAdjudication, bool) {
+	v, ok := ctx.Value(chainAdjudicationKey{}).(chainAdjudication)
+	return v, ok
+}
+
+// authorizeChainResult allows a conclusion write only from the analyst's own
+// single-agent run or the analyst's marked adjudication phase. The decision uses
+// the runtime session identity, never the conversation id alone, so an evidence
+// pass cannot seal the result and lock out adjudication.
+func (s *Server) authorizeChainResult(ctx context.Context, convID int64) error {
+	if convID <= 0 {
+		return locale.NewError("This conversation has no chain analysis; start one from finding details")
+	}
+	runConvID, agentKey, ok := db.ParseConversationSession(agent.RunInfoFrom(ctx).SessionID)
+	if !ok || runConvID != convID {
+		return locale.NewError("A chain conclusion must be saved from this conversation's own run")
+	}
+	if adj, ok := chainAdjudicationFromContext(ctx); ok {
+		if adj.conversationID != convID || adj.agentKey != db.ChainAnalystAgentKey {
+			return locale.NewError("Chain conclusions are saved only by the analyst during adjudication")
+		}
+		if agentKey != "" && agentKey != adj.agentKey {
+			return locale.NewError("Chain conclusions are saved only by the analyst during adjudication")
+		}
+		return nil
+	}
+	if agentKey != "" {
+		return locale.NewError("Chain conclusions are saved only by the analyst during adjudication")
+	}
+	c, err := s.m.pg.GetConversation(convID)
+	if err != nil {
+		return err
+	}
+	if c == nil || c.AgentKey != db.ChainAnalystAgentKey || len(c.Participants) >= minChatParticipants {
+		return locale.NewError("Chain conclusions are saved only by the single analyst run or the analyst's adjudication")
+	}
+	return nil
+}
+
 func (s *Server) startFindingChainAnalysis(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -502,9 +559,12 @@ func (s *Server) startFindingChainAnalysis(w http.ResponseWriter, r *http.Reques
 	}
 	if created {
 		busyKey := s.convBusyKey(conv.ID)
-		s.chatMu.Lock()
-		s.chatBusy[busyKey] = true
-		s.chatMu.Unlock()
+		if !s.admitConversationRun(busyKey) {
+			reason := locale.Text(responseLanguage(w), "The conversation is being cleaned up; retry the chain analysis")
+			s.finishChainAnalysis(analysis.ID, "failed", reason, locale.FromRequest(r))
+			writeErr(w, http.StatusConflict, reason)
+			return
+		}
 		s.runConversationWithContext(r.Context(), conv, analysis.InitialMessageForLanguage(locale.FromRequest(r)), busyKey)
 	}
 	code := http.StatusOK
@@ -549,7 +609,8 @@ func (s *Server) getConversationChainAnalysis(w http.ResponseWriter, r *http.Req
 }
 
 // seedChainAnalyst registers the chain tools and binds the existing read and
-// retest-orchestration tools the analyst is allowed to use.
+// retest-orchestration tools the analyst is allowed to use. The bindings run once:
+// a later startup must not silently re-add tools an operator deliberately removed.
 func (s *Server) seedChainAnalyst() {
 	for _, t := range s.chainAnalysisTools() {
 		schema, _ := json.Marshal(t.InputSchema())
@@ -558,8 +619,18 @@ func (s *Server) seedChainAnalyst() {
 			log.Printf(locale.Text(locale.ServerDefault(), "[chain analyst] seed %s: %v"), t.Name(), err)
 		}
 	}
+	const flag = "chain_analyst_tool_bindings_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
 	if err := s.m.pg.AddAgentToToolBinding(db.ChainAnalystAgentKey, []string{"search_findings", "queue_finding_retests", "collect_finding_retest_results"}); err != nil {
+		// Record success only after the whole binding set landed, so a partial
+		// migration is retried on the next startup.
 		log.Printf(locale.Text(locale.ServerDefault(), "[chain analyst] bind read tools: %v"), err)
+		return
+	}
+	if err := s.m.pg.SetSetting(flag, "true"); err != nil {
+		log.Printf(locale.Text(locale.ServerDefault(), "[chain analyst] record migration: %v"), err)
 	}
 }
 

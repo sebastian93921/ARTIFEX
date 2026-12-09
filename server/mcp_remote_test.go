@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -214,7 +216,11 @@ func TestAPIKeyMCPScopeMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	finding, err := s.m.pg.AddFinding(0, 0, "fixture", "mcp fixture", "low", "SIMULATED", "SIMULATED", "fixture", nil)
+	taskID, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding, err := s.m.pg.AddFinding(taskID, 0, "fixture", "mcp fixture", "low", "SIMULATED", "SIMULATED", "fixture", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,5 +268,34 @@ func TestAPIKeyMCPScopeMatrix(t *testing.T) {
 	// not a task-ownership failure that hides existence.
 	if w := keyRequest(t, h, "GET", "/api/exploration/findings/999999999", read, ""); w.Code != 404 {
 		t.Fatalf("unknown finding: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// TestMCPGatewayProvesItselfToTheRuntime is the M5 defense-in-depth regression: a
+// configured loopback secret is attached to every proxied request and a
+// caller-supplied value is overwritten, so a local process cannot drive the
+// runtime directly.
+func TestMCPGatewayProvesItselfToTheRuntime(t *testing.T) {
+	s, h, rec := mcpTestServer(t)
+	read, _ := mintKey(t, h, s, `["mcp:read"]`)
+	secret := strings.Repeat("ab", 32)
+	path := filepath.Join(t.TempDir(), "mcp.secret")
+	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTIFEX_MCP_LOCAL_SECRET_FILE", path)
+
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer "+read)
+	r.Header.Set(mcpLocalSecretHeader, "caller-supplied")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("gateway: %d %s", w.Code, w.Body.String())
+	}
+	forwarded := <-rec.headers
+	if got := forwarded.Get(mcpLocalSecretHeader); got != secret {
+		t.Fatalf("forwarded loopback secret = %q, want the configured value", got)
 	}
 }

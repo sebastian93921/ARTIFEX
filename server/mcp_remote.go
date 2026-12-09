@@ -27,6 +27,7 @@ const (
 	mcpRequestTimeout    = 130 * time.Second
 	mcpResponseWaitLimit = 120 * time.Second
 	mcpScopesHeader      = "X-Artifex-Mcp-Scopes"
+	mcpLocalSecretHeader = "X-Artifex-Mcp-Local"
 )
 
 // mcpRuntimeURL reads the loopback origin of the MCP runtime. Only a plain HTTP
@@ -54,6 +55,21 @@ func isLoopbackHost(host string) bool {
 		return true
 	}
 	return false
+}
+
+// mcpLocalSecret reads the per-boot secret the supervisor shares with the runtime
+// through a 0600 file. Empty means the handshake is not configured (the runtime
+// was started outside start.sh), so the gateway sends no proof.
+func mcpLocalSecret() string {
+	path := strings.TrimSpace(os.Getenv("ARTIFEX_MCP_LOCAL_SECRET_FILE"))
+	if path == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 // mcpScopesFor returns the caller's MCP scopes in canonical order, or nil when
@@ -169,6 +185,11 @@ func (s *Server) mcpHandler() http.Handler {
 				// caller-supplied value is dropped and can never widen tools.
 				pr.Out.Header.Del(mcpScopesHeader)
 				pr.Out.Header.Set(mcpScopesHeader, strings.Join(scopes, ","))
+				// Prove to the runtime that this request came through the gateway.
+				pr.Out.Header.Del(mcpLocalSecretHeader)
+				if secret := mcpLocalSecret(); secret != "" {
+					pr.Out.Header.Set(mcpLocalSecretHeader, secret)
+				}
 				pr.Out.Header.Del("X-API-Key")
 				pr.Out.Header.Del("Cookie")
 			},

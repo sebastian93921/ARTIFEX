@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node src/bin.js",
-    "test": "node --test test/client.test.js test/server.test.js",
+    "test": "node --test test/client.test.js test/server.test.js test/tools.test.js",
     "test:e2e": "node --test test/e2e.test.js",
     "check": "node --check src/client.js && node --check src/tools.js && node --check src/mcp.js && node --check src/bin.js && node --check pi-extension.js"
   },

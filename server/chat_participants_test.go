@@ -441,3 +441,78 @@ func TestParticipantExpansionValidatesCompleteRoster(t *testing.T) {
 		t.Fatalf("task-role incumbent was persisted: %+v err=%v", reloaded, err)
 	}
 }
+
+func participantSend(t *testing.T, s *Server, convID int64, message string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"message": message})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/conversations/"+strconv.FormatInt(convID, 10)+"/messages", strings.NewReader(string(body)))
+	req.SetPathValue("id", strconv.FormatInt(convID, 10))
+	s.pgSendConversationMessage(rec, req)
+	return rec
+}
+
+// TestParticipantAdmissionPrecedesExpansion is the M6 regression: admission is
+// taken before the roster is read, so a send that cannot run leaves the persisted
+// participants and the transcript untouched.
+func TestParticipantAdmissionPrecedesExpansion(t *testing.T) {
+	s, _ := newRetestServer(t)
+	mustTestAgent(t, s, "pentester", "Penetration Tester")
+	mustTestAgent(t, s, "analyst", "Evidence Analyst")
+	c, err := s.m.pg.CreateConversation("pentester", "busy participants", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(c.ID) })
+	busyKey := s.convBusyKey(c.ID)
+	if !s.admitConversationRun(busyKey) {
+		t.Fatal("admission refused an idle conversation")
+	}
+	t.Cleanup(func() { s.releaseConversationRun(busyKey) })
+
+	rec := participantSend(t, s, c.ID, "@[agent#analyst] join this thread")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("busy send = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	reloaded, err := s.m.pg.GetConversation(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Participants) != 0 {
+		t.Fatalf("rejected send persisted participants: %v", reloaded.Participants)
+	}
+	items, _, err := s.m.pg.ConvActivityList(c.ID, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("rejected send wrote to the transcript: %+v", items)
+	}
+}
+
+// TestChainAnalysisThreadLocksParticipants is the M6 regression: a chain-analysis
+// thread's roster is fixed for the same reason a retest thread's is.
+func TestChainAnalysisThreadLocksParticipants(t *testing.T) {
+	s, _ := newRetestServer(t)
+	mustTestAgent(t, s, "pentester", "Penetration Tester")
+	mustTestAgent(t, s, "analyst", "Evidence Analyst")
+	source, err := s.m.pg.AddFinding(0, 0, "participants-test", "chain source", "high", "s", "e", "participants-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	related, err := s.m.pg.AddFinding(0, 0, "participants-test", "chain related", "medium", "s", "e", "participants-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM findings WHERE worker='participants-test'`) })
+	_, conv, _, err := s.m.pg.CreateChainAnalysis(t.Context(), source, []int64{related}, "", []string{db.ChainAnalystAgentKey, "pentester"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(conv.ID) })
+
+	rec := participantSend(t, s, conv.ID, "@[agent#analyst] join this analysis")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "chain analysis") {
+		t.Fatalf("chain participant expansion = %d %s", rec.Code, rec.Body.String())
+	}
+}
