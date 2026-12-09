@@ -2,7 +2,7 @@
 
 This is the translated upstream ARTEX history from baseline `160fe13`, preserving its original dates, contributors and technical history. These entries are not ARTEX releases. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [2.3.3] - 2026-12-09
+## Latest changes
 
 ### Added
 - Permanent API key deletion: Settings now offers a **Delete permanently** action beside Revoke, with an explicit warning that the key stops working at once and its revocation record is not kept. `DELETE /api/api-keys/{id}/permanent` is owner-only (administrator JWT; API keys stay rejected), accepts active and already-revoked keys, removes the row from list responses, and authentication rejects the credential on its next request. Revoke keeps its auditable semantics. English and Traditional Chinese labels cover the warning, pending and failure states.
