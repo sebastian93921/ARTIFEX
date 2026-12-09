@@ -57,8 +57,14 @@ type Conversation struct {
 	LLMProfileID *int64     `json:"llm_profile_id,omitempty"`
 	Pinned       bool       `json:"pinned"`
 	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	// Participants holds the agent keys of an opt-in joint conversation, in
+	// discussion order. Empty means the ordinary single-agent thread.
+	Participants []string `json:"participants,omitempty"`
+	// ParentConversationID links a queued child retest thread to the chat that
+	// requested it, so the main conversation can navigate to the child.
+	ParentConversationID *int64    `json:"parent_conversation_id,omitempty"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -67,22 +73,54 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, participants, parent_conversation_id, created_at, updated_at`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt)
+	var participants []byte
+	var parentID sql.NullInt64
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &participants, &parentID, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return c, err
+	}
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
 	}
-	return c, err
+	if parentID.Valid {
+		c.ParentConversationID = &parentID.Int64
+	}
+	if len(participants) > 0 {
+		if err := json.Unmarshal(participants, &c.Participants); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
 }
 
-// CreateConversation opens a new chat thread for agentKey with an initial title.
-// llmProfileID may be nil to use the globally active profile.
+// participantsJSON renders a participant key list for the JSONB column.
+func participantsJSON(keys []string) []byte {
+	if len(keys) == 0 {
+		return []byte(`[]`)
+	}
+	blob, err := json.Marshal(keys)
+	if err != nil {
+		return []byte(`[]`)
+	}
+	return blob
+}
+
+// CreateConversation opens a new single-agent chat thread for agentKey with an
+// initial title. llmProfileID may be nil to use the globally active profile.
 func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*Conversation, error) {
+	return d.CreateConversationWithParticipants(agentKey, title, llmProfileID, nil)
+}
+
+// CreateConversationWithParticipants opens a chat thread whose turns are shared
+// by participants[0] (the primary agent, equal to agentKey) and up to two more
+// agents. A nil/empty list creates the ordinary single-agent thread.
+func (d *DB) CreateConversationWithParticipants(agentKey, title string, llmProfileID *int64, participants []string) (*Conversation, error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -93,8 +131,8 @@ func (d *DB) CreateConversation(agentKey, title string, llmProfileID *int64) (*C
 	// by this transaction before it takes a profile lock, matching DeleteProfile's
 	// child-row -> profile-row protocol.
 	c, err := scanConv(tx.QueryRow(`
-INSERT INTO conversations(agent_key, title, llm_profile_id) VALUES ($1, $2, NULL)
-RETURNING `+convCols, agentKey, title))
+INSERT INTO conversations(agent_key, title, llm_profile_id, participants) VALUES ($1, $2, NULL, $3::jsonb)
+RETURNING `+convCols, agentKey, title, participantsJSON(participants)))
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +150,12 @@ WHERE id=$1 RETURNING `+convCols, c.ID, llmProfileID))
 		return nil, err
 	}
 	return &c, nil
+}
+
+// UpdateConversationParticipants persists agents added through chat mentions.
+func (d *DB) UpdateConversationParticipants(id int64, participants []string) error {
+	_, err := d.Exec(`UPDATE conversations SET participants=$2::jsonb WHERE id=$1`, id, participantsJSON(participants))
+	return err
 }
 
 // UpdateConversationProfile sets (or clears) the LLM profile override for a conversation.

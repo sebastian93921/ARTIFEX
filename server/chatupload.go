@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/sebastianmkk/artifex/locale"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,7 +60,8 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		sub = "tasks"
 		taskScoped = true
 	case "session":
-		sub = "sessions"
+		s.chatUploadSession(w, r, r.URL.Query().Get("id"))
+		return
 	case "staging":
 		sub = "drafts"
 	default:
@@ -110,6 +114,154 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		out = append(out, chatAttachment{Name: base, Path: "uploads/" + base, Size: hdr.Size, Abs: dest})
 	}
 	writeJSON(w, 200, map[string]any{"attachments": out})
+}
+
+// chatUploadSession stores session-scope attachments inside the owning
+// conversation workspace. The workspace is pinned with os.Root, so neither a
+// symlinked uploads directory nor a symlinked conversation root can redirect the
+// write, and the request holds the conversation admission for its whole lifetime
+// so a cleanup cannot delete what it just saved. Participant sessions
+// (conv-<id>-p-<agentKey>) share the owning conversation's workspace.
+func (s *Server) chatUploadSession(w http.ResponseWriter, r *http.Request, sessionID string) {
+	lang := responseLanguage(w)
+	convID, _, ok := db.ParseConversationSession(sessionID)
+	if !ok {
+		writeErr(w, 400, "Invalid ID")
+		return
+	}
+	// Match scope=task and the /api/conversations/{id} handlers: a session upload
+	// must belong to an existing conversation, otherwise the request would create
+	// an orphan workspace for an id that can never be deleted or cleaned.
+	conv, err := s.m.pg.GetConversation(convID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if conv == nil {
+		writeErr(w, http.StatusNotFound, locale.Text(lang, "conversation not found"))
+		return
+	}
+	busyKey := s.convBusyKey(convID)
+	if !s.beginConversationCleaning(busyKey) {
+		writeErr(w, http.StatusConflict, locale.Text(lang, "This conversation is processing the previous message; please wait"))
+		return
+	}
+	defer s.endConversationCleaning(busyKey)
+
+	root, err := s.openConversationWorkspace(convID, true)
+	if err != nil {
+		s.writeSessionUploadError(w, err, lang)
+		return
+	}
+	defer root.Close()
+	if err := root.Mkdir("uploads", 0o755); err != nil && !os.IsExist(err) {
+		writeError(w, 500, locale.Errorf("Create directory failed: %w", err))
+		return
+	}
+	info, err := root.Lstat("uploads")
+	if err != nil {
+		s.writeSessionUploadError(w, err, lang)
+		return
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		writeErr(w, http.StatusBadRequest, locale.Text(lang, "The path is outside the conversation workspace"))
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxChatUpload)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeError(w, 400, locale.Errorf("Could not parse upload or upload exceeds size limit: %w", err))
+		return
+	}
+	files := r.MultipartForm.File["file"]
+	if len(files) == 0 {
+		writeErr(w, 400, "Missing upload file (form field file)")
+		return
+	}
+	out := make([]chatAttachment, 0, len(files))
+	for _, hdr := range files {
+		name := filepath.Base(hdr.Filename) // strip any path component
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			continue
+		}
+		dst, base, err := createSessionUpload(root, name)
+		if err != nil {
+			s.writeSessionUploadError(w, err, lang)
+			return
+		}
+		if err := copySessionUpload(root, dst, "uploads/"+base, hdr); err != nil {
+			s.writeSessionUploadError(w, err, lang)
+			return
+		}
+		out = append(out, chatAttachment{
+			Name: base,
+			Path: "uploads/" + base,
+			Size: hdr.Size,
+			Abs:  filepath.Join(root.Name(), "uploads", base),
+		})
+	}
+	writeJSON(w, 200, map[string]any{"attachments": out})
+}
+
+// createSessionUpload picks the first free upload name and creates it through
+// the pinned root with O_CREATE|O_EXCL. The Lstat only selects the candidate
+// name; the exclusive creation is what makes it safe, so a file or symlink
+// planted after the check is never followed or truncated.
+func createSessionUpload(root *os.Root, name string) (*os.File, string, error) {
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 0; ; i++ {
+		candidate := name
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d%s", stem, i, ext)
+		}
+		rel := "uploads/" + candidate
+		if _, err := root.Lstat(rel); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			return nil, "", err
+		}
+		f, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			return f, candidate, nil
+		}
+		if os.IsExist(err) {
+			continue // another upload took this name; try the next one
+		}
+		return nil, "", err
+	}
+}
+
+// copySessionUpload streams hdr into the file created by createSessionUpload and
+// removes the partial file if the copy fails, so a failed upload never leaves a
+// truncated attachment behind.
+func copySessionUpload(root *os.Root, dst *os.File, rel string, hdr *multipart.FileHeader) error {
+	src, err := hdr.Open()
+	if err != nil {
+		dst.Close()
+		_ = root.Remove(rel)
+		return err
+	}
+	defer src.Close()
+	_, copyErr := io.Copy(dst, src)
+	if closeErr := dst.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		_ = root.Remove(rel)
+		return copyErr
+	}
+	return nil
+}
+
+// writeSessionUploadError maps a confined-workspace failure to 400 and every
+// other filesystem failure to 500.
+func (s *Server) writeSessionUploadError(w http.ResponseWriter, err error, lang locale.Lang) {
+	if isRootEscape(err) || errors.Is(err, errWorkspaceEscape) ||
+		errors.Is(err, errWorkspaceRootSymlink) || errors.Is(err, errWorkspaceRootChanged) {
+		writeErr(w, http.StatusBadRequest, locale.Text(lang, "The path is outside the conversation workspace"))
+		return
+	}
+	writeError(w, 500, locale.Errorf("Save failed: %w", err))
 }
 
 // uniqueUploadPath returns dir/name, or dir/name-1, dir/name-2… when it already exists,

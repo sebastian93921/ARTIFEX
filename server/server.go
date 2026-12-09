@@ -44,6 +44,7 @@ type Server struct {
 	m      *Manager
 	engine *Engine
 	ctx    context.Context
+	cancel context.CancelFunc
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
@@ -103,6 +104,11 @@ type Server struct {
 	profMu         sync.Mutex
 	profChatAgents map[int64]*agent.ChatAgent // per-profile ChatAgent cache (chat page)
 
+	// retestQueueMu guards retestQueuePumps: at most one sequential drain loop per
+	// parent conversation. The database queue is the durable source of truth.
+	retestQueueMu    sync.Mutex
+	retestQueuePumps map[int64]bool
+
 	// provByProfile caches ONE provider per LLM profile id so every agent bound or
 	// pinned to the same profile shares a single provider instance — hence one rate
 	// limiter. applyLLM also resolves the persisted global-active profile through this
@@ -160,16 +166,18 @@ type triggeredRun struct {
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string) *Server {
+	ctx, cancel := context.WithCancel(ctx)
 	key, err := loadOrCreateJWTKey(keyDir, dataDir)
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, cancel: cancel, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
-		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
+		retestQueuePumps: map[int64]bool{},
+		taskAgents:       map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
 	s.initSideQuestions()
 	// Foothold registry: store, policy, prompt brief, auto-approval hook,
 	// heartbeat sweeper and terminal-task cleanup. Inert until the switch is on.
@@ -247,6 +255,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
+		s.seedFindingRetestQueueTools()  // Sequential child retests queued from a chat (opt-in per agent binding).
+		s.seedConversationFindingTools() // Cross-task finding search for chats without task context.
+		s.seedChainAnalyst()             // Chain analysis tools bound to the built-in chain analyst.
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()     // Detect and store the Python interpreter for custom scripts at startup, only when empty.
 		go newScheduler(s).Run(s.ctx) // P3 timer/finding/goal-event trigger scheduling for custom agents only.
@@ -501,6 +512,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	s.chatAgent.SetWebSearch(s.m.WebSearchOpts())
 	s.chatAgent.SetGuard(s.chatGuard())
+	s.chatAgent.SetArtifactPublisher(s.publishConversationArtifact)
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
 	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
 	s.chatAgent.SetNoaEnabled(s.m.NoaCompactionEnabled) // Experimental noa compaction, read once per run.
@@ -672,6 +684,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
+	ca.SetArtifactPublisher(s.publishConversationArtifact)
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
 	ca.SetMaxTokens(maxTokensResolver(cfg))
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // Experimental noa compaction, read once per run.
@@ -728,6 +741,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/api-keys", s.createAPIKey)
 	mux.HandleFunc("GET /api/api-keys", s.listAPIKeys)
 	mux.HandleFunc("DELETE /api/api-keys/{id}", s.revokeAPIKey)
+	mux.HandleFunc("DELETE /api/api-keys/{id}/permanent", s.deleteAPIKey)
 	mux.HandleFunc("GET /api/tasks/{id}/status", s.taskStatusAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/findings", s.integrationFindings)
 	mux.HandleFunc("GET /api/tasks/{id}/findings/{fid}", s.integrationFinding)
@@ -846,6 +860,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/{id}/retests", s.listFindingRetests)
 	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
+	// Chain analysis: correlate existing findings into one advisory attack chain.
+	mux.HandleFunc("GET /api/exploration/findings/{id}/chain-analyses", s.listFindingChainAnalyses)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/chain-analyses", s.startFindingChainAnalysis)
 	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
 	mux.HandleFunc("GET /api/exploration/intents", s.intents)
@@ -913,7 +930,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
+	mux.HandleFunc("GET /api/conversations/{id}/retests", s.listConversationRetests)
+	mux.HandleFunc("POST /api/conversations/{id}/retests/stop", s.stopConversationRetests)
+	mux.HandleFunc("GET /api/conversations/{id}/chain-analysis", s.getConversationChainAnalysis)
 	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
+	// Conversation workspace: agents write files there; publish_artifact registers
+	// them. Every route is confined to the owning conversation's directory.
+	mux.HandleFunc("GET /api/conversations/{id}/artifacts", s.listConversationArtifacts)
+	mux.HandleFunc("GET /api/conversations/{id}/artifacts/{aid}/download", s.downloadConversationArtifact)
+	mux.HandleFunc("GET /api/conversations/{id}/artifacts/{aid}/preview", s.previewConversationArtifact)
+	mux.HandleFunc("POST /api/conversations/{id}/artifacts/{aid}/preview-ticket", s.mintConversationArtifactPreviewTicket)
+	mux.HandleFunc("GET /api/conversations/{id}/workspace", s.listConversationWorkspace)
+	mux.HandleFunc("GET /api/conversations/{id}/workspace/download", s.downloadConversationWorkspaceFile)
+	mux.HandleFunc("GET /api/conversations/{id}/workspace/preview", s.previewConversationWorkspaceFile)
+	mux.HandleFunc("POST /api/conversations/{id}/workspace/preview-ticket", s.mintConversationWorkspacePreviewTicket)
+	mux.HandleFunc("POST /api/conversations/{id}/workspace/clean", s.cleanConversationWorkspace)
 
 	mux.HandleFunc("GET /api/agents", s.pgListAgents)
 	mux.HandleFunc("POST /api/agents", s.pgCreateAgent)
@@ -1021,6 +1052,10 @@ func (s *Server) Handler() http.Handler {
 	api := withLocale(cors(s.requireAuth(mux)))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
+	// Remote MCP is served from the application origin; the runtime behind it
+	// listens on loopback only. Auth is per request and scope-gated.
+	root.Handle("/mcp", s.mcpHandler())
+	root.Handle("/mcp/", s.mcpHandler())
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Keep the operator console out of cross-origin frames and referrers.
@@ -2036,11 +2071,29 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 	// With task, task overview/Findings tabs read exploration_nodes while the task exists.
 	q := r.URL.Query()
 	taskParam := q.Get("task")
+	// An API key is confined to its owner's tasks here as well, because these
+	// routes are not under /api/tasks and would otherwise skip the middleware's
+	// ownership check.
+	key := apiKeyPrincipal(r)
+	if taskParam != "" && !s.requireAPIKeyTaskOwner(w, r, taskParam) {
+		return
+	}
 	if taskParam == "" {
 		// page/limit requests server pagination {items,total,...}; otherwise return a raw array for dashboard aggregation,
 		// matching intents endpoint compatibility. Filtering/sorting is consistently delegated to SQL.
 		if q.Get("page") == "" && q.Get("limit") == "" {
-			fs, _ := s.m.pg.ListFindings(500)
+			var fs []*db.DBFinding
+			if key != nil {
+				// Owner scoping needs the tasks join, so this branch borrows the
+				// paginated query instead of the unfiltered dashboard listing.
+				var err error
+				if fs, _, err = s.m.pg.ListFindingsPage(db.FindingFilter{Owner: key.Owner}, 1, 500); err != nil {
+					writeError(w, 500, err)
+					return
+				}
+			} else {
+				fs, _ = s.m.pg.ListFindings(500)
+			}
 			assets := s.resolveFindingAssets(fs)
 			out := make([]FindingDTO, 0, len(fs))
 			for _, f := range fs {
@@ -2051,7 +2104,16 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		}
 		page := findingPaginationParam(q.Get("page"), 1, 0)
 		limit := findingPaginationParam(q.Get("limit"), 20, 200)
-		fs, total, err := s.m.pg.ListFindingsPage(findingFilterFromQuery(q), page, limit)
+		filter := findingFilterFromQuery(q)
+		if key != nil {
+			if tid, err := strconv.ParseInt(filter.TaskID, 10, 64); err == nil && tid > 0 {
+				if !s.requireAPIKeyTaskOwner(w, r, filter.TaskID) {
+					return
+				}
+			}
+			filter.Owner = key.Owner
+		}
+		fs, total, err := s.m.pg.ListFindingsPage(filter, page, limit)
 		if err != nil {
 			writeError(w, 500, err)
 			return
@@ -2193,9 +2255,23 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
+	// An API key may only read findings of its own tasks. A finding whose task was
+	// deleted carries no ownership metadata, so it is not readable through a key.
+	if apiKeyPrincipal(r) != nil {
+		if f.TaskID == nil {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+		if !s.requireAPIKeyTaskOwner(w, r, strconv.FormatInt(*f.TaskID, 10)) {
+			return
+		}
+	}
 	assets := s.resolveAssetIDs(f.AssetIDs)
 	dto := findingFromDB(f, assets)
 	if contextTaskID := strings.TrimSpace(r.URL.Query().Get("context_task")); contextTaskID != "" {
+		if !s.requireAPIKeyTaskOwner(w, r, contextTaskID) {
+			return
+		}
 		contextTask := s.m.ResolveTask(contextTaskID)
 		if contextTask == nil {
 			writeErr(w, 404, "context task not found")

@@ -13,6 +13,10 @@ import {
   ListChecksIcon,
   Loader2Icon,
   MoreHorizontalIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
+  PanelRightCloseIcon,
+  PanelRightOpenIcon,
   PaperclipIcon,
   PencilIcon,
   PinIcon,
@@ -25,6 +29,9 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ChainAnalysisPanel } from "@/components/chain-analysis-panel";
+import { ChildRetestsPanel } from "@/components/child-retests-panel";
+import { WorkspacePanel } from "@/components/workspace-panel";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
@@ -52,12 +59,22 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
+import {
+  AMBIGUOUS_AGENT_MENTION_MESSAGE,
+  type AgentMentionOption,
+  MAX_CHAT_PARTICIPANTS,
+  draftParticipantIssue,
+  scanAgentMentions,
+  stripAgentMentions,
+} from "@/lib/chat-mentions";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
@@ -98,6 +115,8 @@ const CONVERSATION_LIST_PAGE = 100;
 // rail looks the same after a reload; unknown keys are harmless (a deleted agent
 // simply never renders a group again).
 const COLLAPSED_AGENTS_KEY = "artifex.chat.collapsed-agents";
+// Whether the right-hand conversation workspace panel is docked open.
+const WORKSPACE_OPEN_KEY = "artifex.chat.workspace-open";
 
 function conversationIsPinned(conversation: Conversation): boolean {
   return conversation.pinned ?? Boolean(conversation.pinned_at);
@@ -164,6 +183,7 @@ function Composer({
   onRemoveAttachment,
   uploading,
   allowBtw,
+  agents,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -180,6 +200,7 @@ function Composer({
   onRemoveAttachment?: (path: string) => void;
   uploading?: boolean;
   allowBtw?: boolean;
+  agents?: AgentMentionOption[];
 }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
@@ -256,6 +277,7 @@ function Composer({
           disabled={disabled && !(running && allowBtw)}
           onValueChange={onChange}
           onKeyDown={onKeyDown}
+          agents={agents}
         />
         {running && allowBtw && isBtwCommand(value) && (
           <Button size="icon" onClick={onSend} aria-label={swt("interface.m0071")} title={swt("interface.m0071")}>
@@ -398,13 +420,37 @@ function DraftChat({
   }, [agentKey, agents]);
 
   const agent = agents.find((a) => a.key === agentKey);
+  // Mentioned agents turn the draft into a joint conversation; the first mention
+  // is the primary agent and the server caps the list at three participants.
+  const mentionScan = React.useMemo(() => scanAgentMentions(input, agents), [input, agents]);
+  const mentioned = mentionScan.keys;
+  const joint = mentioned.length >= 2;
+  const primaryKey = mentioned[0] ?? agentKey;
+  // Validate the whole roster before createConversation: a rejected draft must
+  // not leave an empty conversation behind. Ambiguous names never resolve to the
+  // first agent, and the explicit agent#key form remains valid.
+  const participantIssue = draftParticipantIssue(mentionScan);
+  let participantError = "";
+  if (participantIssue === "ambiguous") participantError = AMBIGUOUS_AGENT_MENTION_MESSAGE;
+  else if (participantIssue === "too_many") participantError = swt("interface.m2902", { p0: MAX_CHAT_PARTICIPANTS });
 
   async function send() {
+    // The server drops agent tokens before it stores the turn, so a mention-only
+    // draft would create an empty conversation. Reject it here, but still send the
+    // original text: the tags are part of the visible transcript.
+    if (!stripAgentMentions(input, agents)) {
+      toast.error(swt("interface.m3005"));
+      return;
+    }
     const msg = input.trim();
-    if (!msg || !agentKey || sending) return;
+    if (!msg || !primaryKey || sending) return;
+    if (participantError) {
+      toast.error(participantError);
+      return;
+    }
     setSending(true);
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
+      const c = await api.createConversation(primaryKey, "", llmProfileId, joint ? mentioned : undefined);
       await api.sendConversationMessage(c.id, msg);
       onStarted(c);
     } catch (e) {
@@ -419,10 +465,14 @@ function DraftChat({
   // user sends from there). Mirrors the task main-agent console's upload, adapted to
   // the ChatGPT-style lazy-create flow.
   async function pickFiles(files: File[]) {
-    if (files.length === 0 || !agentKey || uploading || sending) return;
+    if (files.length === 0 || !primaryKey || uploading || sending) return;
+    if (participantError) {
+      toast.error(participantError);
+      return;
+    }
     setUploading(true);
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
+      const c = await api.createConversation(primaryKey, "", llmProfileId, joint ? mentioned : undefined);
       const r = await api.chatUpload("session", `conv-${c.id}`, files);
       onStarted(c, { input, attachments: r.attachments });
     } catch (e) {
@@ -432,7 +482,7 @@ function DraftChat({
   }
 
   const agentPicker = (
-    <Select value={agentKey} onValueChange={setAgentKey}>
+    <Select value={primaryKey} onValueChange={setAgentKey} disabled={joint}>
       <SelectTrigger className="w-full sm:w-40">
         <SelectValue placeholder={swt("interface.m0080")} />
       </SelectTrigger>
@@ -470,9 +520,10 @@ function DraftChat({
         value={input}
         onChange={setInput}
         onSend={send}
-        disabled={sending || uploading || !agentKey}
+        disabled={sending || uploading || !primaryKey}
         placeholder={swt("interface.m0084")}
         leftSlot={agentPicker}
+        agents={agents}
         onPickFiles={pickFiles}
         uploading={uploading}
       />
@@ -496,6 +547,7 @@ function ChatView({
   initial,
   onTitleMaybeChanged,
   onConvUpdated,
+  onOpenConversation,
 }: {
   conv: Conversation;
   agents: Agent[];
@@ -505,6 +557,8 @@ function ChatView({
   initial?: { input?: string; attachments?: ChatAttachment[] };
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
+  // Open a linked conversation (a queued child retest) without reloading the page.
+  onOpenConversation: (id: number) => void;
 }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
@@ -525,8 +579,12 @@ function ChatView({
   const [historyLoaded, setHistoryLoaded] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(false); // drives the "load earlier" hint
   const agent = agents.find((a) => a.key === conv.agent_key);
+  const participants = conv.participants ?? [];
   const currentProfileId = conv.llm_profile_id ?? null;
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
+  const mobile = useIsMobile();
+  const [workspaceOpen, setWorkspaceOpen] = React.useState(() => getLocalStorageValue(WORKSPACE_OPEN_KEY) !== "0");
+  React.useEffect(() => setLocalStorageValue(WORKSPACE_OPEN_KEY, workspaceOpen ? "1" : "0"), [workspaceOpen]);
 
   async function changeProfile(id: number | null) {
     try {
@@ -722,6 +780,10 @@ function ChatView({
     return { i: I, o: O, cr: CR, turns, any: I + O + CR > 0 };
   }, [swLocale, messages]);
 
+  // Newest loaded step, used by the child-retests panel to detect a batch queued
+  // after its own list had already settled.
+  const activityRevision = messages.length > 0 ? messages[messages.length - 1].seq : 0;
+
   // pickFiles uploads into this conversation's session dir (sessions/conv-<id>/
   // uploads/) and queues the returned metadata to send with the next message.
   async function pickFiles(files: File[]) {
@@ -781,6 +843,20 @@ function ChatView({
         <Bot className="text-muted-foreground size-4 shrink-0" />
         <span className="min-w-0 max-w-48 truncate text-sm font-medium">{agent?.name ?? conv.agent_key}</span>
         <span className="text-muted-foreground hidden shrink-0 font-mono text-xs sm:inline">{conv.agent_key}</span>
+        {participants.length > 1 && (
+          <div className="flex min-w-0 flex-wrap items-center gap-1" title={swt("interface.m2901")}>
+            {participants.map((key, index) => (
+              <Badge
+                key={key}
+                variant={index === 0 ? "secondary" : "outline"}
+                className="max-w-40 shrink-0 gap-1 px-1.5 py-0 text-[10px]"
+              >
+                <span className="truncate">{agents.find((a) => a.key === key)?.name ?? key}</span>
+                {index === 0 && <span className="opacity-60">{swt("interface.m2900")}</span>}
+              </Badge>
+            ))}
+          </div>
+        )}
         {agent && !agent.builtin && (
           <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
             {swt("interface.m0081")}</Badge>
@@ -790,6 +866,15 @@ function ChatView({
         )}
         {running && <LiveBadge />}
         <SideQuestionButton side={side} />
+        <Button
+          size="icon-sm"
+          variant={workspaceOpen ? "secondary" : "ghost"}
+          onClick={() => setWorkspaceOpen((open) => !open)}
+          title={workspaceOpen ? swt("interface.m2939") : swt("interface.m2937")}
+          aria-label={workspaceOpen ? swt("interface.m2939") : swt("interface.m2937")}
+        >
+          {workspaceOpen ? <PanelRightCloseIcon /> : <PanelRightOpenIcon />}
+        </Button>
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
             <span title={swt("interface.m0087")} className="tabular-nums">
@@ -802,6 +887,16 @@ function ChatView({
           )}
         </div>
       </div>
+
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <ChainAnalysisPanel conversationId={conv.id} />
+
+      <ChildRetestsPanel
+        conversationId={conv.id}
+        activityRevision={activityRevision}
+        onOpenConversation={onOpenConversation}
+      />
 
       <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
 
@@ -816,7 +911,15 @@ function ChatView({
               {hasMore && (
                 <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">{swt("interface.m0089")}</div>
               )}
-              <Transcript activity={messages} live={running} chat fetchDetail={fetchDetail} focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined} />
+              <Transcript
+                activity={messages}
+                live={running}
+                chat
+                fetchDetail={fetchDetail}
+                focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+                conversationId={conv.id}
+                showWorkerIdentity={participants.length > 1}
+              />
             </>
           )}
         </div>
@@ -836,6 +939,7 @@ function ChatView({
         onPickFiles={pickFiles}
         onRemoveAttachment={(path) => setAttachments((p) => p.filter((x) => x.path !== path))}
         uploading={uploading}
+        agents={agents.filter((a) => !a.builtin || a.role === "assistant")}
       />
       <LLMProfileRow
         profiles={profiles}
@@ -844,6 +948,34 @@ function ChatView({
         disabled={running || sending}
         rightSlot={<TodoPopover seq={latestTodoSeq} fetchDetail={fetchDetail} />}
       />
+        </div>
+        {workspaceOpen && !mobile && (
+          <WorkspacePanel
+            className="w-80 shrink-0 border-l"
+            conversationId={conv.id}
+            conversationTitle={conv.title}
+            running={running}
+            activityCount={messages.length}
+            onClose={() => setWorkspaceOpen(false)}
+          />
+        )}
+      </div>
+      <Drawer open={workspaceOpen && mobile} onOpenChange={setWorkspaceOpen}>
+        <DrawerContent className="h-[85svh]">
+          <DrawerHeader className="sr-only">
+            <DrawerTitle>{swt("interface.m2921")}</DrawerTitle>
+            <DrawerDescription>{conv.title}</DrawerDescription>
+          </DrawerHeader>
+          <WorkspacePanel
+            className="h-full"
+            conversationId={conv.id}
+            conversationTitle={conv.title}
+            running={running}
+            activityCount={messages.length}
+            onClose={() => setWorkspaceOpen(false)}
+          />
+        </DrawerContent>
+      </Drawer>
     </SideQuestionWorkspace>
   );
 }
@@ -1088,6 +1220,7 @@ export default function ChatPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false);
   const [bulkDeleting, setBulkDeleting] = React.useState(false);
   const [visibleConversationCount, setVisibleConversationCount] = React.useState(CONVERSATION_LIST_PAGE);
+  const [historyOpen, setHistoryOpen] = React.useState(false);
   // Collapsed agent groups. Hydrated from localStorage after mount (not a lazy
   // useState init) so the server and client render the same first pass.
   const [collapsedAgents, setCollapsedAgents] = React.useState<Set<string>>(() => new Set());
@@ -1368,12 +1501,32 @@ export default function ChatPage() {
       data-content-padding="false"
       className="flex h-[calc(100svh-3rem)] min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:h-[calc(100svh-4rem)] md:p-6"
     >
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
+      <div
+        className={cn(
+          "grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-3 md:grid-rows-[minmax(0,1fr)] md:gap-4",
+          historyOpen
+            ? "grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)]"
+            : "grid-rows-[3rem_minmax(0,1fr)] md:grid-cols-[3rem_minmax(0,1fr)]",
+        )}
+      >
         {/* left: conversation list */}
         <div className="bg-card flex flex-col overflow-hidden rounded-lg border">
+          {historyOpen ? (
+            <>
           <div className="flex flex-col gap-2 border-b p-2">
-            <Button size="sm" className="w-full" onClick={() => selectConversation(null)}>
-              <PlusIcon /> {swt("interface.m0118")}</Button>
+            <div className="flex items-center gap-1">
+              <Button size="sm" className="flex-1" onClick={() => selectConversation(null)}>
+                <PlusIcon /> {swt("interface.m0118")}</Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => setHistoryOpen(false)}
+                title={swt("interface.m0315")}
+                aria-label={swt("interface.m0315")}
+              >
+                <PanelLeftCloseIcon />
+              </Button>
+            </div>
             <Select
               value={agentFilter === null ? "all" : `agent:${agentFilter}`}
               onValueChange={(value) => changeAgentFilter(value === "all" ? null : value.slice(6))}
@@ -1514,6 +1667,52 @@ export default function ChatPage() {
               )}
             </div>
           </ScrollArea>
+            </>
+          ) : (
+            <div className="flex h-full items-center gap-1 overflow-x-auto p-2 md:flex-col md:overflow-visible">
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => setHistoryOpen(true)}
+                title={swt("interface.m0316")}
+                aria-label={swt("interface.m0316")}
+              >
+                <PanelLeftOpenIcon />
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => selectConversation(null)}
+                title={swt("interface.m0118")}
+                aria-label={swt("interface.m0118")}
+              >
+                <PlusIcon />
+              </Button>
+              <div className="text-muted-foreground flex items-center gap-1 px-1 text-xs md:flex-col md:pt-2" title={conversationCountLabel}>
+                <ListChecksIcon className="size-3.5" />
+                <span className="tabular-nums">{convs.length}</span>
+              </div>
+              {convs.some((conversation) => conversation.running) && (
+                <div
+                  className="text-muted-foreground flex items-center gap-1 px-1 text-xs md:flex-col"
+                  title={swt("interface.m0107", { p0: convs.filter((conversation) => conversation.running).length })}
+                >
+                  <Spinner className="size-3" />
+                  <span className="tabular-nums">{convs.filter((conversation) => conversation.running).length}</span>
+                </div>
+              )}
+              {selected && (
+                <div
+                  className="text-muted-foreground flex items-center gap-1 px-1 md:mt-auto md:flex-col"
+                  title={`${agentByKey.get(selected.agent_key)?.name ?? selected.agent_key} · ${selected.title}`}
+                >
+                  <Bot className="size-4" />
+                  <span className="max-w-24 truncate text-xs md:hidden">{agentByKey.get(selected.agent_key)?.name ?? selected.agent_key}</span>
+                  <span className="size-1.5 rounded-full bg-primary" />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* right: chat view */}
@@ -1527,6 +1726,7 @@ export default function ChatPage() {
               initial={pendingByConv[selected.id]}
               onTitleMaybeChanged={reloadConvs}
               onConvUpdated={reloadConvs}
+              onOpenConversation={selectConversation}
             />
           ) : sourceRequested ? (
             <div role="status" className="p-6 text-sm text-muted-foreground">

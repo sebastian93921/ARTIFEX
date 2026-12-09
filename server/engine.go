@@ -250,6 +250,19 @@ func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
 	}()
 }
 
+// StopAll stops every restored task runtime before process-scoped resources close.
+func (e *Engine) StopAll() {
+	e.runtimeMu.Lock()
+	ids := make([]string, 0, len(e.runtimes))
+	for id := range e.runtimes {
+		ids = append(ids, id)
+	}
+	e.runtimeMu.Unlock()
+	for _, id := range ids {
+		e.StopTask(id)
+	}
+}
+
 // StopTask permanently stops every long-lived goroutine and removes all Engine
 // state for a successfully deleted task. The delete barrier remains installed
 // until cleanup finishes, so no new task operation can race the teardown.

@@ -3278,6 +3278,21 @@ export const llmConfig = {
 // ── Agents ───────────────────────────────────────────────────────────────────
 export const agents: Agent[] = [
   {
+    id: "1002",
+    key: "chain_analyst",
+    get name() { return swt("interface.m2997"); },
+    set name(value: string) { Object.defineProperty(this, "name", { value, writable: true, enumerable: true, configurable: true }); },
+    role: "assistant",
+    builtin: true,
+    enabled: true,
+    get description() { return swt("interface.m2998"); },
+    set description(value: string) { Object.defineProperty(this, "description", { value, writable: true, enumerable: true, configurable: true }); },
+    max_turns: 0,
+    mcp_count: 0,
+    skill_count: 0,
+    tool_count: 5,
+  },
+  {
     id: "1001",
     key: "retester",
     get name() { return swt("interface.m2222"); },
@@ -3927,6 +3942,24 @@ export const conversationMessages: Record<number, Activity[]> = {
       kind: "text",
       get summary() { return swt("interface.m2729"); },
     set summary(value: string) { Object.defineProperty(this, "summary", { value, writable: true, enumerable: true, configurable: true }); },
+    },
+    {
+      seq: 10,
+      worker: "workspace",
+      ts: T("2026-07-26T03:40:12Z"),
+      kind: "artifact",
+      summary: "report.html",
+      metadata: {
+        artifact: {
+          artifact_id: 1,
+          name: "report.html",
+          path: "reports/report.html",
+          size: 4821,
+          mime: "text/html",
+          title: "Demo assessment report",
+          preview: "html",
+        },
+      },
     },
   ],
   2: [

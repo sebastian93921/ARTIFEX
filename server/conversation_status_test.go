@@ -107,7 +107,7 @@ func TestConversationLocalizedDefaultsAndRawTitles(t *testing.T) {
 
 func TestConversationCatalogCoverage(t *testing.T) {
 	seen := map[string]bool{}
-	for _, path := range []string{"conversations.go", "side_questions.go", "scheduler.go", "triggers.go"} {
+	for _, path := range []string{"conversations.go", "conversation_retest_queue.go", "side_questions.go", "scheduler.go", "triggers.go"} {
 		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 		if err != nil {
 			t.Fatal(err)

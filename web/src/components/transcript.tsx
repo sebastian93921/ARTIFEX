@@ -26,6 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ApprovalDetail } from "@/components/approval-records";
+import { ArtifactCard } from "@/components/artifact-card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { Activity, BrowserShot as BrowserShotData, InterceptPending } from "@/lib/types";
 
@@ -87,6 +88,8 @@ type Group =
   | { type: "round"; key: number; label: string }
   | { type: "tool"; key: number; worker: string; use?: Activity; result?: Activity }
   | { type: "msg"; key: number; worker: string; steps: Activity[] }
+  | { type: "artifact"; key: number; step: Activity }
+  | { type: "note"; key: number; step: Activity }
   | { type: "intercept"; key: number; step: Activity };
 
 function groupSteps(steps: Activity[], chat: boolean): Group[] {
@@ -100,6 +103,14 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
     }
     if (s.kind === "intercept_request") {
       out.push({ type: "intercept", key: s.seq, step: s });
+      continue;
+    }
+    if (s.kind === "artifact") {
+      out.push({ type: "artifact", key: s.seq, step: s });
+      continue;
+    }
+    if (s.kind === "workspace") {
+      out.push({ type: "note", key: s.seq, step: s });
       continue;
     }
     if (s.kind === "user" || s.kind === "intent") {
@@ -723,7 +734,7 @@ function UserRow({ step, intent, getDetail }: { step: Activity; intent?: boolean
 // AnswerBlock renders the agent's FINAL answer (kind="result") in full — never
 // collapsed. The summary is a truncated first line, so the full text is pulled
 // from the detail and shown inline.
-function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: number) => Promise<string> }) {
+function AnswerBlock({ step, getDetail, showWorker = false }: { step: Activity; getDetail: (seq: number) => Promise<string>; showWorker?: boolean }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
 
@@ -757,6 +768,26 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
           <Markdown text={full ?? step.summary} />
         )}
       </div>
+      <div className="flex items-center gap-1.5">
+        {showWorker && <span className={chip(step.worker)}>{step.worker}</span>}
+        <ActivityTime ts={step.ts} />
+      </div>
+    </div>
+  );
+}
+
+// WorkspaceNote is the compact audit line for workspace events (e.g. cleanup) and
+// for an artifact card whose metadata is unavailable.
+function WorkspaceNote({ step }: { step: Activity }) {
+  "use no memo";
+  const { t: swt } = useI18n();
+
+  return (
+    <div className="my-2 flex min-w-0 items-center gap-2 rounded-md border border-dashed px-2.5 py-1 text-[11px] text-muted-foreground">
+      <Wrench className="size-3 shrink-0" aria-label={swt("interface.m2921")} />
+      <span className="min-w-0 flex-1 truncate" title={step.summary}>
+        {step.summary}
+      </span>
       <ActivityTime ts={step.ts} />
     </div>
   );
@@ -772,17 +803,21 @@ function ExecView({
   chat,
   fetchDetail,
   focusedSeq,
+  conversationId,
+  showWorkerIdentity = false,
 }: {
   activity: Activity[];
   taskId?: string;
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  conversationId?: number;
+  showWorkerIdentity?: boolean;
 }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
 
-  const showWorker = new Set(activity.map((a) => a.worker)).size > 1;
+  const showWorker = showWorkerIdentity || new Set(activity.map((a) => a.worker)).size > 1;
   // default detail fetcher: the task-scoped activity endpoint. The chat page passes
   // its own (conversation-scoped) fetcher instead.
   const getDetail = React.useCallback(
@@ -801,7 +836,7 @@ function ExecView({
         ) : g.type === "user" ? (
           <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
         ) : g.type === "answer" ? (
-          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
+          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} showWorker={showWorker} />
         ) : g.type === "tool" ? (
           <ToolBlock
             key={"t" + g.key}
@@ -812,6 +847,14 @@ function ExecView({
           />
         ) : g.type === "intercept" ? (
           <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} />
+        ) : g.type === "artifact" ? (
+          g.step.metadata?.artifact && conversationId != null ? (
+            <ArtifactCard key={"ar" + g.key} conversationId={conversationId} artifact={g.step.metadata.artifact} />
+          ) : (
+            <WorkspaceNote key={"ar" + g.key} step={g.step} />
+          )
+        ) : g.type === "note" ? (
+          <WorkspaceNote key={"wn" + g.key} step={g.step} />
         ) : (
           <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />
         ),
@@ -830,6 +873,8 @@ export function Transcript({
   chat,
   fetchDetail,
   focusedSeq,
+  conversationId,
+  showWorkerIdentity = false,
 }: {
   activity: Activity[];
   live?: boolean;
@@ -837,6 +882,8 @@ export function Transcript({
   chat?: boolean;
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
+  conversationId?: number;
+  showWorkerIdentity?: boolean;
 }) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
@@ -855,7 +902,15 @@ export function Transcript({
   }, [focusedSeq]);
   return (
     <div ref={transcriptRef} className="flex flex-col gap-1" style={focusPadding ? { paddingBlock: focusPadding } : undefined}>
-      <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} />
+      <ExecView
+        activity={activity}
+        taskId={taskId}
+        chat={chat}
+        fetchDetail={fetchDetail}
+        focusedSeq={focusedSeq}
+        conversationId={conversationId}
+        showWorkerIdentity={showWorkerIdentity}
+      />
       {live && (
         <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
           <span className="flex gap-1">

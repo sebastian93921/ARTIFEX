@@ -78,12 +78,23 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		AgentKey     string `json:"agent_key"`
-		Title        string `json:"title"`
-		LLMProfileID *int64 `json:"llm_profile_id"`
+		AgentKey     string   `json:"agent_key"`
+		Title        string   `json:"title"`
+		LLMProfileID *int64   `json:"llm_profile_id"`
+		Participants []string `json:"participants"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
+	}
+	participants, err := s.chatParticipants(pg, req.Participants, responseLanguage(w))
+	if err != nil {
+		writeChatParticipantsError(w, err)
+		return
+	}
+	// A joint thread's first participant is its primary agent; the single-agent
+	// picker is ignored rather than allowed to contradict the selection.
+	if len(participants) > 0 {
+		req.AgentKey = participants[0]
 	}
 	req.AgentKey = strings.TrimSpace(req.AgentKey)
 	if req.AgentKey == "" {
@@ -117,7 +128,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf(locale.Text(responseLanguage(w), "Title must not exceed %d characters"), maxConversationTitleRunes))
 		return
 	}
-	c, err := pg.CreateConversation(req.AgentKey, title, req.LLMProfileID)
+	c, err := pg.CreateConversationWithParticipants(req.AgentKey, title, req.LLMProfileID, participants)
 	if err != nil {
 		writeError(w, 500, err)
 		return
@@ -218,12 +229,21 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cancelConversation(c.ID)
+	children := s.cancelChildConversations(c.ID)
+	for _, child := range children {
+		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == child })
+	}
 	s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == c.ID })
 	if err := pg.DeleteConversation(c.ID); err != nil {
 		writeError(w, 500, err)
 		return
 	}
-	s.removeConversationShots(c.ID)
+	s.removeConversationWorkspace(c.ID)
+	// The cascade removed the owned child rows, so their workspaces would
+	// otherwise leak on disk.
+	for _, child := range children {
+		s.removeConversationWorkspace(child)
+	}
 	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
@@ -245,19 +265,19 @@ func (s *Server) cancelConversation(id int64) {
 	}
 }
 
-// removeConversationShots deletes the screenshots captured for a conversation's
-// chat session, leaving the rest of that session's workspace intact. Best-effort:
-// the conversation rows are already gone, so cleanup cannot fail the request.
-func (s *Server) removeConversationShots(id int64) {
+// removeConversationWorkspace deletes everything a conversation kept on disk:
+// its workspace (artifacts, uploads, screenshots, command output) and the joint
+// participants' session directories. Best-effort: the conversation rows are
+// already gone, so cleanup cannot fail the request.
+func (s *Server) removeConversationWorkspace(id int64) {
 	if s.m.dir == "" {
 		return
 	}
-	sessionDir := filepath.Join(s.m.dir, "sessions", s.convBusyKey(id))
-	_ = os.RemoveAll(agent.ChatShotDir(s.m.dir, s.convBusyKey(id)))
-	// Shots captured before the browser-shots/ subdirectory sit beside the session files.
-	legacy, _ := filepath.Glob(filepath.Join(sessionDir, "browser-*.png"))
-	for _, path := range legacy {
-		_ = os.Remove(path)
+	_ = os.RemoveAll(filepath.Join(s.m.dir, "sessions", s.convBusyKey(id)))
+	// Joint threads historically kept one session directory per participant.
+	participantDirs, _ := filepath.Glob(filepath.Join(s.m.dir, "sessions", s.convBusyKey(id)+"-p-*"))
+	for _, dir := range participantDirs {
+		_ = os.RemoveAll(dir)
 	}
 }
 
@@ -292,8 +312,13 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf(locale.Text(responseLanguage(w), "ids must contain between 1 and %d entries"), maxConversationDeleteBatch))
 		return
 	}
+	children := make(map[int64][]int64, len(ids))
 	for _, id := range ids {
 		s.cancelConversation(id)
+		children[id] = s.cancelChildConversations(id)
+		for _, child := range children[id] {
+			s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == child })
+		}
 		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.ConversationID == id })
 	}
 	deleted, err := pg.DeleteConversations(ids)
@@ -304,7 +329,11 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	deletedSet := make(map[int64]struct{}, len(deleted))
 	for _, id := range deleted {
 		deletedSet[id] = struct{}{}
-		s.removeConversationShots(id)
+		s.removeConversationWorkspace(id)
+		// Owned children disappeared with the cascade; their workspaces did not.
+		for _, child := range children[id] {
+			s.removeConversationWorkspace(child)
+		}
 	}
 	items := make([]conversationDeleteItem, 0, len(ids))
 	for _, id := range ids {
@@ -423,28 +452,83 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 400, locale.Text(responseLanguage(w), "Message is required"))
 		return
 	}
-	agentMessage, ok := s.prepareChatMentionMessage(w, msg)
+	busyKey := s.convBusyKey(c.ID)
+	// Admission is taken BEFORE the participant roster is read: the expansion then
+	// validates and persists the same state no competing turn can change underneath
+	// it, and a rejected request never mutates the transcript.
+	if !s.admitConversationRun(busyKey) {
+		writeErr(w, 409, locale.Text(responseLanguage(w), "This conversation is processing the previous message; please wait"))
+		return
+	}
+	admitted := true
+	defer func() {
+		if admitted {
+			s.releaseConversationRun(busyKey)
+		}
+	}()
+	fresh, err := pg.GetConversation(c.ID)
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	if fresh == nil {
+		writeErr(w, 404, locale.Text(responseLanguage(w), "conversation not found"))
+		return
+	}
+	c = fresh
+	// Preserve visible tags, and let newly mentioned agents join this chat.
+	selection, err := s.participantsForMessage(pg, c, msg, locale.FromContext(r.Context()))
+	if err != nil {
+		writeChatParticipantsError(w, err)
+		return
+	}
+	participants, agentText, participantsChanged := selection.keys, selection.text, selection.changed
+	directKey := ""
+	if len(selection.mentioned) == 1 && c.ParentConversationID == nil {
+		retest, err := pg.FindingRetestForConversation(r.Context(), c.ID)
+		if err != nil {
+			writeError(w, 500, err)
+			return
+		}
+		if retest == nil {
+			directKey = selection.mentioned[0]
+			// An ordinary single-agent thread that names its own primary agent is
+			// the legacy no-op mention: keep using conv-<id> so history does not
+			// fork into conv-<id>-p-<agent>.
+			if len(c.Participants) < minChatParticipants && directKey == c.AgentKey {
+				directKey = ""
+			}
+		}
+	}
+	if agentText == "" && len(req.Attachments) == 0 {
+		writeErr(w, 400, locale.Text(responseLanguage(w), "Message is required"))
+		return
+	}
+	agentMessage, ok := s.prepareChatMentionMessage(w, agentText)
 	if !ok {
 		return
 	}
 	// Same resolution as the background runner: honour the agent binding / this
 	// conversation's chosen profile before falling back to the global config, so a
 	// conversation that picked a valid LLM is not rejected just because no global
-	// config is active.
-	if s.resolveChatAgent(c) == nil {
+	// config is active. A direct mention preflights the SELECTED agent, not the
+	// primary, and rejects the request without writing to the transcript.
+	preflight := c
+	if directKey != "" {
+		preflight = &db.Conversation{AgentKey: directKey, LLMProfileID: c.LLMProfileID}
+	}
+	if s.resolveChatAgent(preflight) == nil {
 		writeErr(w, 503, s.chatUnavailableReason(locale.FromRequest(r)))
 		return
 	}
 
-	busyKey := s.convBusyKey(c.ID)
-	s.chatMu.Lock()
-	if s.chatBusy[busyKey] {
-		s.chatMu.Unlock()
-		writeErr(w, 409, locale.Text(responseLanguage(w), "This conversation is processing the previous message; please wait"))
-		return
+	if participantsChanged {
+		if err := pg.UpdateConversationParticipants(c.ID, participants); err != nil {
+			writeError(w, 500, err)
+			return
+		}
+		c.Participants = participants
 	}
-	s.chatBusy[busyKey] = true
-	s.chatMu.Unlock()
 
 	// persist + float the human turn; auto-title the thread from the first message.
 	// Worker is the agent key (not "user") so the transcript stays a single lane
@@ -474,7 +558,9 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
 	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
-	s.runConversationWithContext(r.Context(), c, composeAgentMessageForLanguage(agentMessage, req.Attachments, baseDir, locale.FromContext(r.Context())), busyKey, msg)
+	request := withDirectAgentKey(r.Context(), directKey)
+	admitted = false // the background turn now owns the in-flight marker
+	s.runConversationWithContext(request, c, composeAgentMessageForLanguage(agentMessage, req.Attachments, baseDir, locale.FromContext(r.Context())), busyKey, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
@@ -489,6 +575,7 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 func (s *Server) runConversationWithContext(request context.Context, c *db.Conversation, msg, busyKey string, userMessage ...string) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
 	ctx = backgroundLanguage(ctx, request)
+	ctx = withDirectAgentKey(ctx, directAgentKeyFromContext(request))
 	// Only the human-message handler supplies this field, before adding the
 	// attachment manifest. Scheduler/retest prompts must not be labelled as users.
 	if len(userMessage) == 1 {
@@ -562,38 +649,126 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 		}
 	}
+	// Chain analysis: the first turn executes the pending analysis and always
+	// seals it, so a stopped or failed run never stays active. Follow-up turns
+	// may explain the sealed result; the save tool refuses to overwrite it.
+	chainID := int64(0)
+	chainStatus, chainReason := "failed", locale.Text(locale.FromContext(ctx), "Chain analysis could not start")
+	if c.AgentKey == db.ChainAnalystAgentKey {
+		analysis, err := s.m.pg.ChainAnalysisForConversation(context.Background(), c.ID)
+		if err != nil {
+			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] load chain analysis: %v"), c.ID, err)
+			if err := s.m.pg.FailPendingChainAnalysisForConversation(c.ID, locale.Text(locale.FromContext(ctx), "Failed to read the chain analysis; start a new analysis")); err != nil {
+				log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] seal chain analysis: %v"), c.ID, err)
+			}
+			return
+		}
+		if analysis != nil && analysis.Status == "pending" {
+			chainID = analysis.ID
+			defer func() {
+				if ctx.Err() != nil {
+					chainStatus, chainReason = "stopped", locale.Text(locale.FromContext(ctx), "Chain analysis stopped or the service shut down")
+				}
+				s.finishChainAnalysis(chainID, chainStatus, chainReason, locale.FromContext(ctx))
+			}()
+			if ctx.Err() != nil {
+				return
+			}
+			started, err := s.m.pg.StartChainAnalysis(ctx, analysis.ID)
+			if err != nil {
+				chainReason = locale.ErrorMessage(locale.FromContext(ctx), err)
+				return
+			}
+			if !started {
+				return
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return
 	}
-	// precedence: the conversation agent's own binding → this conversation's pin → global.
-	ca := s.resolveChatAgent(c)
+	if c.AgentKey == db.ChainAnalystAgentKey {
+		// Chain analysis is read/analysis-only: no shell, file writes, WebFetch or
+		// MCP tools for any participant, matching the documented no-probing
+		// guarantee for this conversation type.
+		ctx = agent.WithAnalysisOnly(ctx)
+	}
+	agentKey := c.AgentKey
+	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
+	agentConversation := c
+	if directKey := directAgentKeyFromContext(ctx); directKey != "" {
+		agentKey = directKey
+		agentConversation = &db.Conversation{AgentKey: directKey, LLMProfileID: c.LLMProfileID}
+		sessionID = multiAgentSessionID(c.ID, directKey)
+		// A thread that already owns the legacy conv-<id> transcript keeps that
+		// history when its primary agent is mentioned directly after expansion;
+		// only a new joint thread (or another participant) gets its own session.
+		if directKey == c.AgentKey && s.legacySessionTranscript(c.ID) {
+			sessionID = s.convBusyKey(c.ID)
+		}
+	}
+	// precedence: the selected agent's own binding → this conversation's pin → global.
+	ca := s.resolveChatAgent(agentConversation)
 	if ca == nil {
 		finishReason = s.chatUnavailableReason(locale.FromContext(ctx))
+		chainReason = finishReason
+		// A direct mention that cannot resolve at run time is reported as that
+		// agent's failure, not silently dropped.
+		if directKey := directAgentKeyFromContext(ctx); directKey != "" {
+			message := fmt.Sprintf("Selected agent %s: %s", directKey, finishReason)
+			_, _ = s.m.pg.AppendConvActivity(c.ID, db.Activity{
+				Worker: directKey, Kind: "text", IsError: true, Summary: message, Detail: message,
+			})
+		}
 		return
 	}
 	pg := s.m.pg
-	maxTurns := s.agentMaxTurns(c.AgentKey)
-	maxDuration := time.Duration(s.agentRunSeconds(c.AgentKey)) * time.Second
+	maxTurns := s.agentMaxTurns(agentKey)
+	maxDuration := time.Duration(s.agentRunSeconds(agentKey)) * time.Second
 	webSearch := false
-	if a, err := pg.GetAgentByKey(c.AgentKey); err == nil && a != nil {
+	if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil {
 		webSearch = a.WebSearch
 	}
-	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
+	// Every participant of this conversation writes into one shared workspace so
+	// artifacts stay in a single, confined directory the UI can browse. Open it
+	// through the pinned root first so a symlinked root cannot redirect the run.
+	ws, wsErr := s.openConversationWorkspace(c.ID, true)
+	if wsErr != nil {
+		finishReason = fmt.Sprintf("Conversation workspace is unavailable: %v", wsErr)
+		chainReason = finishReason
+		_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: agentKey, Kind: "text", IsError: true,
+			Summary: finishReason, Detail: finishReason})
+		return
+	}
+	ws.Close()
+	ctx = agent.WithWorkspaceRoot(ctx, s.conversationWorkspaceDir(c.ID))
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
 			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] append activity failed: %v"), c.ID, err)
 		}
 	}
-	// On a manual stop ctx is cancelled; Chat already emits a clean "Stopped manually"
-	// step, so skip the raw-error entry — only surface genuine failures.
-	if _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
-		finishReason = locale.ErrorMessage(locale.FromContext(ctx), err)
+	var chatErr error
+	if directAgentKeyFromContext(ctx) != "" {
+		_, chatErr = ca.Chat(ctx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+	} else if len(c.Participants) >= minChatParticipants {
+		// Joint thread: the bounded coordinator runs every participant on its own
+		// session and forwards evidence between them (see conversation_multiagent.go).
+		chatErr = s.runMultiAgentTurn(ctx, c, msg, emit)
+	} else {
+		// On a manual stop ctx is cancelled; Chat already emits a clean "Stopped manually"
+		// step, so skip the raw-error entry — only surface genuine failures.
+		_, chatErr = ca.Chat(ctx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+	}
+	if chatErr != nil {
+		finishReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)
+		chainReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)
 		if ctx.Err() == nil {
-			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
-				Summary: locale.Text(locale.FromContext(ctx), "(Error: %s)", locale.ErrorMessage(locale.FromContext(ctx), err)), Detail: locale.ErrorMessage(locale.FromContext(ctx), err)})
+			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: agentKey, Kind: "text", IsError: true,
+				Summary: locale.Text(locale.FromContext(ctx), "(Error: %s)", locale.ErrorMessage(locale.FromContext(ctx), chatErr)), Detail: locale.ErrorMessage(locale.FromContext(ctx), chatErr)})
 		}
 	} else {
 		finishStatus, finishReason = "completed", ""
+		chainStatus, chainReason = "completed", ""
 	}
 	_ = pg.TouchConversation(c.ID)
 }
@@ -846,9 +1021,10 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		log.Printf(locale.Text(locale.Resolve(item.language), "[trigger] append msg failed: %v"), err)
 	}
 	busyKey := s.convBusyKey(c.ID)
-	s.chatMu.Lock()
-	s.chatBusy[busyKey] = true
-	s.chatMu.Unlock()
+	if !s.admitConversationRun(busyKey) {
+		log.Printf("[trigger] conversation %d was busy or cleaning; run skipped", c.ID)
+		return
+	}
 	s.runConversationSync(c, msg, busyKey, locale.Resolve(item.language))
 }
 

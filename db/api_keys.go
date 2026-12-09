@@ -67,6 +67,16 @@ func (d *DB) RevokeAPIKey(ctx context.Context, id int64, owner string) (bool, er
 	return n > 0, err
 }
 
+// DeleteAPIKey permanently removes an owned key; revocation history is not kept.
+func (d *DB) DeleteAPIKey(ctx context.Context, id int64, owner string) (bool, error) {
+	result, err := d.ExecContext(ctx, `DELETE FROM api_keys WHERE id=$1 AND owner=$2`, id, owner)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
 func (d *DB) OwnedTaskIDs(ctx context.Context, owner string) (map[string]bool, error) {
 	rows, err := d.QueryContext(ctx, `SELECT id::text FROM tasks WHERE owner=$1`, owner)
 	if err != nil {

@@ -4,7 +4,7 @@
 export type TaskStatus = "created" | "queued" | "pending" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
-export type APIKeyScope = "tasks:read" | "tasks:write";
+export type APIKeyScope = "tasks:read" | "tasks:write" | "mcp:read" | "mcp:write";
 
 export interface APIKeyMetadata {
   id: number;
@@ -649,7 +649,73 @@ export type ActivityKind =
   | "usage" // live cumulative token usage (per model turn); not rendered
   | "llm_switch" // automatic/manual task-level LLM switch
   | "llm_failover" // task-level provider switch / chain exhaustion audit event
+  | "artifact" // a file the agent published from its conversation workspace
+  | "workspace" // workspace audit note (e.g. cleanup)
   | "intercept_request"; // user-approval request from the intercept layer
+
+// ConversationPreviewKind is how the workspace API says a file may be opened.
+export type ConversationPreviewKind = "html" | "image" | "text" | "download";
+
+// ArtifactMeta is the transcript card payload stored with kind="artifact".
+export interface ArtifactMeta {
+  artifact_id: number;
+  name: string;
+  path: string;
+  size: number;
+  mime: string;
+  title?: string;
+  preview: ConversationPreviewKind;
+}
+
+// ConversationArtifact is one published file of a chat thread.
+export interface ConversationArtifact {
+  id: number;
+  conversation_id: number;
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+  title?: string;
+  created_at: string;
+  updated_at: string;
+  preview: ConversationPreviewKind;
+  download_url: string;
+  preview_url?: string;
+}
+
+export interface ConversationWorkspaceEntry {
+  name: string;
+  path: string;
+  dir: boolean;
+  size: number;
+  mtime: number;
+  preview?: ConversationPreviewKind;
+  too_large?: boolean;
+}
+
+export interface ConversationWorkspaceStats {
+  files: number;
+  dirs: number;
+  bytes: number;
+  artifacts: number;
+  truncated?: boolean;
+}
+
+export interface ConversationWorkspaceListing {
+  path: string;
+  entries: ConversationWorkspaceEntry[];
+  truncated: boolean;
+  stats: ConversationWorkspaceStats;
+  limits: { max_files: number; max_bytes: number; max_list_entries: number };
+}
+
+export interface ConversationWorkspaceCleanResult {
+  removed_files: number;
+  removed_dirs: number;
+  removed_bytes: number;
+  errors: string[];
+  stats: ConversationWorkspaceStats;
+}
 
 // ChatAttachment path is relative to the session/task working directory, the Agent's CWD.
 export interface ChatAttachment {
@@ -673,6 +739,10 @@ export interface Activity {
   metadata?: {
     llm_transition?: LLMTransition;
     browser_shot?: BrowserShot; // page screenshot captured after a browser MCP call
+    artifact?: ArtifactMeta; // published workspace file (kind="artifact")
+    removed?: number; // workspace cleanup: files removed (kind="workspace")
+    bytes?: number;
+    errors?: string[];
   };
   source_task_id?: string;
   inherited?: boolean;
@@ -775,8 +845,89 @@ export interface Conversation {
   llm_profile_id?: number;
   pinned?: boolean;
   pinned_at?: string | null;
+  // Joint threads only: participant agent keys in discussion order, primary first.
+  participants?: string[];
+  // Queued child retest threads only: the chat conversation that requested them.
+  parent_conversation_id?: number;
   created_at: string;
   updated_at: string;
+}
+
+// One entry of a conversation's sequential retest queue. Status is the queue's
+// scheduling state; verdict/summary/evidence come from the child retest itself.
+export type ConversationRetestStatus = "pending" | "running" | "completed" | "failed" | "stopped" | "skipped";
+export type ConversationRetestVerdict = "" | "reproduced" | "fixed" | "inconclusive";
+
+export interface ConversationRetest {
+  id: number;
+  parent_conversation_id: number;
+  finding_id: string;
+  finding_title?: string;
+  finding_severity?: string;
+  position: number;
+  status: ConversationRetestStatus;
+  // Skipped rows only: the state of the retest this queue row was deduplicated
+  // onto. While it is pending/running the row is still active and later settles
+  // with that retest's verdict/evidence. `retest_status` is the backend JSON
+  // field; `linked_status` is accepted as the equivalent alias.
+  retest_status?: ConversationRetestStatus;
+  linked_status?: ConversationRetestStatus;
+  verdict?: ConversationRetestVerdict;
+  notes?: string;
+  summary?: string;
+  evidence?: string;
+  evidence_truncated?: boolean;
+  error?: string;
+  retest_id?: number;
+  conversation_id?: number;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+// ---- Chain analysis (finding details/list → linked A2A conversation) ----
+export type ChainLinkStatus = "verified" | "potential" | "blocked";
+export type ChainAnalysisStatus = "pending" | "running" | "completed" | "failed" | "stopped";
+
+// One ordered dependency: the earlier finding enables the later one when the
+// precondition holds. status says whether stored evidence establishes it.
+export interface ChainLink {
+  from_finding_id: number;
+  to_finding_id: number;
+  status: ChainLinkStatus;
+  precondition?: string;
+  evidence?: string;
+}
+
+// The analyst's advisory severity assessment. It never changes a finding.
+export interface ChainSeverityAssessment {
+  recommended?: "" | Severity;
+  rationale?: string;
+  demonstrated_impact?: string;
+}
+
+export interface ChainAnalysisResult {
+  links: ChainLink[];
+  preconditions: string[];
+  severity: ChainSeverityAssessment;
+  summary: string;
+  report_path?: string;
+}
+
+// One chain-analysis run: the selected finding snapshots, its linked
+// conversation and the stored advisory conclusion.
+export interface ChainAnalysis {
+  id: number;
+  finding_id: number;
+  conversation_id: number | null;
+  finding_ids: number[];
+  notes: string;
+  status: ChainAnalysisStatus;
+  result?: ChainAnalysisResult | null;
+  error: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
 }
 
 // ---- Backend logs (/logs page) ----

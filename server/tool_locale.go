@@ -19,6 +19,9 @@ func (s *Server) knownToolLanguages() map[string][2]actool.CoreTool {
 		tools = append(tools, s.orchestrationTools(lang)...)
 		tools = append(tools, s.platformTools(lang)...)
 		tools = append(tools, s.findingRetestTools(lang)...)
+		tools = append(tools, s.findingRetestQueueTools(lang)...)
+		tools = append(tools, s.conversationFindingTools(lang)...)
+		tools = append(tools, s.chainAnalysisTools(lang)...)
 		for _, tool := range tools {
 			pair := pairs[tool.Name()]
 			pair[index] = tool

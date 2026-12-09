@@ -1,6 +1,8 @@
 package server
 
 import (
+	"time"
+
 	"github.com/sebastianmkk/artifex/agent"
 	"github.com/sebastianmkk/artifex/guard"
 )
@@ -12,8 +14,21 @@ func (s *Server) Close() {
 	if s == nil {
 		return
 	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.engine.StopAll()
 	if s.footholdTunnels != nil {
 		s.footholdTunnels.StopAll()
+	}
+	done := make(chan struct{})
+	go func() {
+		s.archiveWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(managerShutdownTimeout):
 	}
 	agent.SetFootholdStore(nil, nil)
 	agent.SetFootholdPolicy(nil)

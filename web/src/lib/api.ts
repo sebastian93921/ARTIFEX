@@ -28,11 +28,16 @@ import type {
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
+  ChainAnalysis,
   CommandRecord,
   Company,
   CompanyScopeMutation,
   CompanyScopeRule,
   Conversation,
+  ConversationRetest,
+  ConversationArtifact,
+  ConversationWorkspaceCleanResult,
+  ConversationWorkspaceListing,
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageGraphData,
@@ -175,6 +180,32 @@ function mockReport(_task?: string): string {
   return swt("interface.m2414");
 }
 
+// mockArtifactHtml is the demo report the mock workspace previews/downloads.
+function mockArtifactHtml(): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Assessment report</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#111">
+<h1>Assessment report</h1><p><strong>Target:</strong> demo.example · <strong>Severity:</strong> High</p>
+<h2>Summary</h2><p>This is a sample report produced by the report writer agent. It renders inside a sandboxed preview.</p>
+<h2>Remediation</h2><ol><li>Validate input on the server.</li><li>Rotate the exposed key.</li></ol>
+</body></html>`;
+}
+
+function mockArtifactPreviewUrl(): string {
+  return `data:text/html;charset=utf-8,${encodeURIComponent(mockArtifactHtml())}`;
+}
+
+// saveBlob triggers a browser download for an authenticated fetch response.
+function saveBlob(blob: Blob, name: string) {
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = name.split("/").pop() || "download";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objUrl);
+}
+
 export function sseUrl(path: string): string {
   const base =
     process.env.NEXT_PUBLIC_SSE_BASE ??
@@ -225,6 +256,7 @@ export const api = {
   apiKeys: () => http<{ keys: APIKeyMetadata[] | null }>("/api-keys", { cache: "no-store" }).then((r) => arr(r.keys)),
   createAPIKey: (input: CreateAPIKeyInput) => post<CreatedAPIKey>("/api-keys", input),
   revokeAPIKey: (id: number) => del<{ revoked: boolean }>(`/api-keys/${id}`),
+  deleteAPIKey: (id: number) => del<{ deleted: boolean }>(`/api-keys/${id}/permanent`),
   // Backend application version injected via release ldflags, defaulting to dev.
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
 
@@ -682,10 +714,26 @@ export const api = {
     ),
   activeFindingRetests: () =>
     get<{ retests: ActiveFindingRetest[] }>("/exploration/findings/retests/active").then((r) => arr(r.retests)),
-  startFindingRetest: (id: string, notes: string) =>
+  startFindingRetest: (id: string, notes: string, participants?: string[]) =>
     post<{ retest: FindingRetest; created: boolean }>(`/exploration/findings/${encodeURIComponent(id)}/retests`, {
       notes,
+      participants: participants?.length ? participants : undefined,
     }),
+  // Chain analysis: one advisory A2A conversation over selected existing findings.
+  findingChainAnalyses: (id: string) =>
+    get<{ analyses: ChainAnalysis[] }>(`/exploration/findings/${encodeURIComponent(id)}/chain-analyses`).then((r) =>
+      arr(r.analyses),
+    ),
+  startFindingChainAnalysis: (
+    id: string,
+    body: { finding_ids: string[]; notes?: string; participants?: string[] },
+  ) =>
+    post<{ analysis: ChainAnalysis; created: boolean }>(
+      `/exploration/findings/${encodeURIComponent(id)}/chain-analyses`,
+      body,
+    ),
+  conversationChainAnalysis: (id: number) =>
+    get<{ analysis: ChainAnalysis | null }>(`/conversations/${id}/chain-analysis`).then((r) => r.analysis ?? null),
   deepenFinding: (id: string, description: string) =>
     post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
   intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),
@@ -1014,8 +1062,13 @@ export const api = {
 
   // ---- conversations (chat page) ----
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
-  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
-    post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
+  createConversation: (agent_key: string, title = "", llm_profile_id?: number | null, participants?: string[]) =>
+    post<Conversation>("/conversations", {
+      agent_key,
+      title,
+      llm_profile_id: llm_profile_id ?? null,
+      participants: participants?.length ? participants : undefined,
+    }),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
     patch<Conversation>(`/conversations/${id}`, input),
   renameConversation: (id: number, title: string) => patch<Conversation>(`/conversations/${id}`, { title }),
@@ -1039,11 +1092,67 @@ export const api = {
       `/conversations/${id}/messages?${q.toString()}`,
     ).then((r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, hasMore: !!r.hasMore }));
   },
+  // ---- conversation workspace: published artifacts + confined file tree ----
+  conversationArtifacts: (id: number) =>
+    get<{ artifacts: ConversationArtifact[] }>(`/conversations/${id}/artifacts`).then((r) => arr(r.artifacts)),
+  conversationWorkspace: (id: number, path = "") =>
+    get<ConversationWorkspaceListing>(`/conversations/${id}/workspace?path=${encodeURIComponent(path)}`),
+  // Preview URLs are loaded by the browser (sandboxed iframe / img / new page),
+  // where the SameSite=Strict session cookie is withheld by the opaque origin.
+  // Acquire a short-lived ticket through this authenticated API instead; the
+  // session JWT itself never appears in the returned URL.
+  conversationArtifactPreviewUrl: async (id: number, artifactId: number) => {
+    if (MOCK) return mockArtifactPreviewUrl();
+    const r = await post<{ preview_url: string }>(`/conversations/${id}/artifacts/${artifactId}/preview-ticket`, {});
+    return r.preview_url;
+  },
+  conversationFilePreviewUrl: async (id: number, path: string) => {
+    if (MOCK) return mockArtifactPreviewUrl();
+    const r = await post<{ preview_url: string }>(
+      `/conversations/${id}/workspace/preview-ticket?path=${encodeURIComponent(path)}`,
+      {},
+    );
+    return r.preview_url;
+  },
+  conversationFileText: async (id: number, path: string) => {
+    if (MOCK) return mockArtifactHtml();
+    const token = getToken();
+    const r = await fetch(`/api/conversations/${id}/workspace/preview?path=${encodeURIComponent(path)}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!r.ok) throw new Error(swt("interface.m2417", { p0: r.status }));
+    return r.text();
+  },
+  downloadConversationArtifact: async (id: number, artifactId: number, name: string) => {
+    if (MOCK) return saveBlob(new Blob([mockArtifactHtml()], { type: "text/html" }), name);
+    const token = getToken();
+    const r = await fetch(`/api/conversations/${id}/artifacts/${artifactId}/download`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!r.ok) throw new Error(swt("interface.m2417", { p0: r.status }));
+    return saveBlob(await r.blob(), name);
+  },
+  downloadConversationFile: async (id: number, path: string, name: string) => {
+    if (MOCK) return saveBlob(new Blob([mockArtifactHtml()], { type: "text/html" }), name);
+    const token = getToken();
+    const r = await fetch(`/api/conversations/${id}/workspace/download?path=${encodeURIComponent(path)}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!r.ok) throw new Error(swt("interface.m2417", { p0: r.status }));
+    return saveBlob(await r.blob(), name);
+  },
+  cleanConversationWorkspace: (id: number) =>
+    post<ConversationWorkspaceCleanResult>(`/conversations/${id}/workspace/clean`, {}),
   conversationMsgDetail: (id: number, seq: number) =>
     get<{ detail: string }>(`/conversations/${id}/messages/${seq}`).then((r) => r.detail ?? ""),
   sendConversationMessage: (id: number, message: string, attachments?: ChatAttachment[]) =>
     post<{ status: string }>(`/conversations/${id}/messages`, { message, attachments }),
   stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
+  // Sequential child retest queue of a chat conversation (main chat → children).
+  conversationRetests: (id: number) =>
+    get<{ retests: ConversationRetest[] }>(`/conversations/${id}/retests`).then((r) => arr(r.retests)),
+  stopConversationRetests: (id: number) =>
+    post<{ stopped: number; running: number }>(`/conversations/${id}/retests/stop`, {}),
   saveAgentPrompt: (key: string, template: string, note = "") =>
     put<{ version: number }>(`/agents/${key}/prompt`, { template, note }),
   resetAgentPrompt: (key: string) => post<{ version: number }>(`/agents/${key}/prompt/reset`, {}),

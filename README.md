@@ -279,11 +279,13 @@ CGO_ENABLED=0 go build -tags embedui -o artifex ./cmd/artifex
 
 ### Coding-agent integration
 
-Claude Code, Codex and Pi can create tasks, read progress, coverage and findings through the
-[agent adapter](adapters/agent/README.md). Claude Code/Codex use local stdio MCP; Pi uses a native
-extension. Reads are enabled by default, with task creation and pause/resume explicitly enabled
-through configuration. The adapter uses the existing authenticated API and keeps ARTIFEX's
-internal agents and model configuration intact.
+Claude Code, Codex, Hermes and Pi can create tasks, read progress, coverage and findings through the
+[agent adapter](adapters/agent/README.md). MCP clients use the remote Streamable HTTP endpoint at
+`/mcp` on the console origin, authenticated with an ARTIFEX API key (`mcp:read`, plus `mcp:write` for
+task creation and pause/resume); there is no stdio MCP entrypoint. Pi uses a native extension. The
+adapter forwards the caller's own key, so scopes, task ownership, expiry and revocation apply to MCP
+calls exactly as they do to the REST API, and ARTIFEX's internal agents and model configuration stay
+intact.
 
 **Database** (`config.json`, or override with the environment variable `ARTIFEX_PG_DSN`):
 
@@ -394,6 +396,89 @@ evidence and report are always kept. You can also set "Fixed" by hand from the s
 
 This version's history is viewed through the vulnerability detail and the session; it is not yet in
 the vulnerability report export or the task archive, and it is not auto-linked to a traffic capture.
+
+### Joint conversations (two or three agents)
+
+A new chat can hold a bounded discussion between two or three registered agents instead of a single
+one. In the new-chat composer, type `@` and pick agents from the registry, or type an exact token
+such as `@[Penetration Tester]`, `@[agent#pentester]` or `@[pentester]`; each selected agent appears as
+a removable chip and the first one is the conversation's primary agent. Unknown tokens and record
+references keep their previous behaviour, and a normal single-agent chat is unchanged.
+
+For each user turn the coordinator runs one evidence pass per participant, one review/rebuttal pass
+where each agent sees the others' evidence, and a single adjudication by the primary agent. Each
+participant keeps its own session, prompt, tools and LLM binding, so its history stays isolated; the
+forwarded text is truncated and the discussion never loops. Stopping the run cancels the current
+participant, and a participant that fails is reported in its own transcript lane while the others
+continue. The adjudication states the final severity together with the evidence behind it — a
+discussion alone never changes a finding's severity.
+
+A vulnerability retest can start as a joint retest: pick up to two extra agents in the retest dialog
+and the retest agent still leads, records the reproduced/fixed/inconclusive conclusion and its
+evidence through the existing retest lifecycle, and keeps the single-agent retest behaviour intact.
+
+### Sequential child retests from a chat
+
+A chat agent that has the `queue_finding_retests` and `collect_finding_retest_results` tools bound
+(for example the built-in Auto or Penetration testing assistant, or any custom agent you bind them
+to) can retest several findings without leaving the discussion. Ask it to retest specific findings;
+the tool accepts only existing finding IDs — there are no target, scope, or URL arguments, so it
+cannot expand the engagement. Each finding is queued in request order, at most five pending or
+running per conversation, and a duplicate or already-active retest is not started twice.
+
+Retests run strictly one at a time per conversation. Each child gets its own retester conversation
+linked to the parent, with the stored finding snapshot, evidence, assets and task constraints, and
+the existing retest lifecycle records the reproduced/fixed/inconclusive verdict and evidence (a
+completed "Fixed" verdict still updates the finding status, exactly as a manual retest does). The
+parent chat shows the queue with pending/running/completed/failed/stopped/skipped states, the
+verdict, and links to the child conversation and the finding; the stop button cancels the remaining
+queue and the running child. Starting a retest by hand, and single-agent chats, are unchanged.
+
+When the children finish, the agent reads their verdicts and evidence with the collect tool, waits
+for running retests if needed, and writes a consolidated assessment in the parent conversation.
+Nothing changes a finding's severity automatically — every severity conclusion must cite the child
+evidence. Queued work is process-local: a restart stops unfinished queue items (they can be queued
+again), and deleting the parent conversation removes its children.
+
+### Chain vulnerability analysis
+
+Every finding row and the finding detail's retest area offer a **Chain analysis** action beside
+Retest. The dialog shows the source finding and lets you add up to nine other existing findings; the
+Chain Vulnerability Analyst (`chain_analyst`) always leads with a specialist (the penetration-testing
+agent, or the retest agent) inside the same three-participant A2A limit. Confirming creates a linked
+conversation whose first message contains the stored snapshots — each finding's evidence, assets and
+task constraints — so the analyst works from evidence you already have.
+
+The analyst maps ordered link preconditions and classifies each link as **verified** (stored evidence
+shows the precondition met), **potential** (plausible but unconfirmed) or **blocked** (precondition
+unmet). When a link needs live confirmation it can queue a retest of a selected finding through the
+sequential child-retest mechanism; it cannot probe new targets, start tasks, or change a finding.
+The conclusion is advisory: it records the links with their evidence, the unresolved preconditions,
+and a severity based on the attack path's demonstrated end impact rather than automatically taking
+the highest individual severity. The finding severity, status and report are never changed by the
+analysis. The conversation panel renders the link statuses and the recommended severity, and opens
+the published chain report in the workspace preview; the finding detail lists past analyses.
+
+### Conversation workspaces and downloadable artifacts
+
+Every chat conversation has its own workspace, `<data>/sessions/conv-<id>/`, which is the agent's working
+directory for that thread; a child retest conversation gets its own. The right-hand **Workspace** panel
+shows that directory as a folder tree with file sizes and modification times, lists the published
+artifacts, refreshes on demand and when a run finishes, and offers **Clean workspace**. Cleaning removes
+every file, subfolder and artifact of the current conversation but keeps the workspace folder, refuses to
+run while the conversation or its retest queue is active, and records an audit line in the transcript.
+
+After writing a deliverable the agent calls `publish_artifact` with its relative path (for example
+`report.html`). The transcript then shows a card with the file name, size and type plus **Download** and
+**Preview**. HTML reports render in a sandboxed iframe, or in a new page, under a restrictive CSP: the
+document gets an opaque origin, scripts and external resources are blocked, and it cannot reach the app,
+its cookies or authenticated APIs. Text and images preview safely; every other type downloads as an
+opaque attachment. Agent HTML is never injected into the app's DOM.
+
+Preview and download routes are JWT-authenticated and confined to the owning conversation: absolute
+paths, `..`, symlink escapes and another thread's artifact IDs are rejected and symlinks are never listed.
+Published files are limited to 25 MB and 200 artifacts per conversation. Artifacts live as long as the
+conversation; deleting it removes its workspace.
 
 ---
 

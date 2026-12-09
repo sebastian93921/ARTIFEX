@@ -203,11 +203,56 @@ func appendHost(out []string, host string) []string {
 	return append(out, host)
 }
 
-// ConversationIDFromSession parses the "conv-<id>" transcript session key.
+// ParseConversationSession parses a chat transcript session key. It accepts the
+// legacy "conv-<id>" form and one participant's "conv-<id>-p-<agentKey>" form,
+// and rejects every other suffix instead of guessing an id from a malformed key.
+func ParseConversationSession(sessionID string) (convID int64, agentKey string, ok bool) {
+	rest, found := strings.CutPrefix(sessionID, "conv-")
+	if !found {
+		return 0, "", false
+	}
+	idPart := rest
+	if i := strings.Index(rest, "-p-"); i >= 0 {
+		idPart, agentKey = rest[:i], rest[i+len("-p-"):]
+		if !validSessionAgentKey(agentKey) {
+			return 0, "", false
+		}
+	}
+	if idPart == "" || strings.ContainsAny(idPart, "-+ 	") {
+		return 0, "", false
+	}
+	for _, r := range idPart {
+		if r < '0' || r > '9' {
+			return 0, "", false
+		}
+	}
+	id, err := strconv.ParseInt(idPart, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, "", false
+	}
+	return id, agentKey, true
+}
+
+// validSessionAgentKey matches the agent-key shape used for participants.
+func validSessionAgentKey(key string) bool {
+	if key == "" || len(key) > 120 || key[0] < 'a' || key[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(key); i++ {
+		c := key[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// ConversationIDFromSession parses a transcript session key, including a joint
+// participant's conv-<id>-p-<agentKey> form. Malformed keys yield 0.
 func ConversationIDFromSession(sessionID string) int64 {
-	if !strings.HasPrefix(sessionID, "conv-") {
+	id, _, ok := ParseConversationSession(sessionID)
+	if !ok {
 		return 0
 	}
-	id, _ := strconv.ParseInt(strings.TrimPrefix(sessionID, "conv-"), 10, 64)
 	return id
 }

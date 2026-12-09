@@ -1012,8 +1012,15 @@ CREATE TABLE IF NOT EXISTS conversations (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
+-- Opt-in joint threads: participant agent keys recorded at creation. '[]' keeps
+-- every existing conversation single-agent; participants[0] is the primary agent.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS participants JSONB NOT NULL DEFAULT '[]';
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
+-- Child threads queued by a parent chat (sequential finding retests). Deleting
+-- the parent removes its children; the retest-delete trigger stops their runs.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS parent_conversation_id BIGINT REFERENCES conversations(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_conversations_parent ON conversations(parent_conversation_id) WHERE parent_conversation_id IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
 CREATE TRIGGER trg_conversations_upd BEFORE UPDATE ON conversations
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1192,6 +1199,81 @@ $$;
 DROP TRIGGER IF EXISTS trg_conversation_retest_delete ON conversations;
 CREATE TRIGGER trg_conversation_retest_delete BEFORE DELETE ON conversations
     FOR EACH ROW EXECUTE FUNCTION stop_deleted_conversation_retest();
+
+-- Chain analyses correlate several existing findings into one evidence-based
+-- attack chain. The result is advisory: it never changes a finding's severity
+-- or triage status, and the conversation can only queue retests of the selected
+-- findings. finding_ids holds the source finding first, then the related ones.
+CREATE TABLE IF NOT EXISTS chain_analyses (
+    id BIGSERIAL PRIMARY KEY,
+    finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    conversation_id BIGINT UNIQUE REFERENCES conversations(id) ON DELETE SET NULL,
+    finding_ids JSONB NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed','stopped')),
+    result JSONB,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_chain_analyses_history ON chain_analyses(finding_id, id DESC);
+-- One active analysis per source finding; a later run must not duplicate it.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chain_analyses_active ON chain_analyses(finding_id)
+    WHERE status IN ('pending','running');
+
+-- Conversation deletion retains the chain conclusion and releases the active
+-- analysis slot, mirroring the retest trigger above.
+CREATE OR REPLACE FUNCTION stop_deleted_chain_analysis() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE chain_analyses SET status='stopped', error='Chain analysis conversation deleted', finished_at=now()
+    WHERE conversation_id=OLD.id AND status IN ('pending','running');
+    RETURN OLD;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_conversation_chain_analysis_delete ON conversations;
+CREATE TRIGGER trg_conversation_chain_analysis_delete BEFORE DELETE ON conversations
+    FOR EACH ROW EXECUTE FUNCTION stop_deleted_chain_analysis();
+
+-- Sequential retest queues: a top-level chat thread lists finding IDs and one
+-- child retest conversation runs at a time. Queue rows exist before the retest,
+-- so the active-retest admission below still refuses a duplicate start.
+CREATE TABLE IF NOT EXISTS conversation_retest_queue (
+    id                     BIGSERIAL PRIMARY KEY,
+    parent_conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    finding_id             BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    position               INTEGER NOT NULL,
+    status                 TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','completed','failed','stopped','skipped')),
+    notes                  TEXT NOT NULL DEFAULT '',
+    retest_id              BIGINT REFERENCES finding_retests(id) ON DELETE SET NULL,
+    conversation_id        BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+    error                  TEXT NOT NULL DEFAULT '',
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at             TIMESTAMPTZ,
+    finished_at            TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_retest_queue_parent ON conversation_retest_queue(parent_conversation_id, position, id);
+-- One queued/running item per finding per parent; a finished item may be queued again.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_retest_queue_active ON conversation_retest_queue(parent_conversation_id, finding_id)
+    WHERE status IN ('pending','running');
+-- Strict sequencing: at most one running child per parent, even across processes.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_retest_queue_running ON conversation_retest_queue(parent_conversation_id)
+    WHERE status='running';
+
+-- Files an agent explicitly published from its per-conversation workspace. The
+-- unique path keeps a re-published report on one card; rows die with the thread.
+CREATE TABLE IF NOT EXISTS conversation_artifacts (
+    id              BIGSERIAL PRIMARY KEY,
+    conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    path            TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    size            BIGINT NOT NULL,
+    mime            TEXT NOT NULL DEFAULT 'application/octet-stream',
+    title           TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_artifacts_path ON conversation_artifacts(conversation_id, path);
 
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_evidence_version BIGINT NOT NULL DEFAULT 0;

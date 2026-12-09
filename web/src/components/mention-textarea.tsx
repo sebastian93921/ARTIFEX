@@ -13,8 +13,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import {
   activeMention,
+  agentMentionToken,
+  type AgentMentionOption,
   type ChatMention,
   mentionKinds,
+  mentionKindsWithAgents,
   mentionSearch,
   mentionToken,
   selectedMentions,
@@ -25,9 +28,11 @@ type Props = Omit<React.ComponentProps<"textarea">, "value" | "onChange" | "ref"
   value: string;
   onValueChange: (value: string) => void;
   inputGroup?: boolean;
+  // Supplying the registry offers agent selection; omission keeps the record-only composer.
+  agents?: AgentMentionOption[];
 };
 
-export function MentionTextarea({ value, onValueChange, onKeyDown, className, inputGroup, disabled, ...props }: Props) {
+export function MentionTextarea({ value, onValueChange, onKeyDown, className, inputGroup, disabled, agents, ...props }: Props) {
   "use no memo";
   const { t: swt, locale: swLocale } = useI18n();
 
@@ -48,17 +53,26 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
   const request = React.useRef<{ key: string; controller: AbortController; loadingMore: boolean } | null>(null);
   const listId = React.useId();
   const active = cursor === null ? null : activeMention(value, cursor);
-  const search = mentionSearch(active?.query ?? "");
+  const kinds = agents?.length ? mentionKindsWithAgents : mentionKinds;
+  const search = mentionSearch(active?.query ?? "", kinds);
   const open = !!active && !dismissed && !disabled;
   const categories = search.categories;
-  const requestKey = open && !categories.length ? `${search.kind}:${search.query}` : "";
+  // Agents resolve locally from the registry prop, so they never hit the record search API.
+  const agentScope = search.kind === "agent";
+  const agentQuery = agentScope ? search.query.toLowerCase() : "";
+  const matchedAgents = agentScope
+    ? (agents ?? [])
+        .filter((agent) => !agentQuery || agent.name.toLowerCase().includes(agentQuery) || agent.key.includes(agentQuery))
+        .slice(0, 20)
+    : [];
+  const requestKey = open && !categories.length && !agentScope ? `${search.kind}:${search.query}` : "";
   const loading = !!requestKey && result?.key !== requestKey;
   const items = result?.key === requestKey ? result.items : [];
   const error = result?.key === requestKey ? result.error : undefined;
   const nextCursor = result?.key === requestKey ? result.next_cursor : undefined;
   const loadingMore = result?.key === requestKey && result.loadingMore;
   const pageError = result?.key === requestKey ? result.pageError : undefined;
-  const count = categories.length || items.length;
+  const count = categories.length || (agentScope ? matchedAgents.length : items.length);
   const selected = selectedMentions(value);
 
   React.useEffect(() => {
@@ -151,6 +165,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
 
   function choose(index: number) {
     if (categories[index]) replaceActive(`@${categories[index].label} `, false);
+    else if (agentScope && matchedAgents[index]) replaceActive(`${agentMentionToken(matchedAgents[index])} `, true);
     else if (items[index]) replaceActive(`${mentionToken(items[index])} `, true);
   }
 
@@ -241,7 +256,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
             <span>
               {categories.length
                 ? swt("interface.m2271")
-                : swt("interface.m2272", { p0: mentionKinds.find((kind) => kind.kind === search.kind)?.label ?? swt("interface.m2160") })}
+                : swt("interface.m2272", { p0: kinds.find((kind) => kind.kind === search.kind)?.label ?? swt("interface.m2160") })}
             </span>
             <span>{swt("interface.m2273")}</span>
           </div>
@@ -274,20 +289,44 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
                 <ChevronRightIcon className="ml-auto size-4 text-muted-foreground" />
               </button>
             ))}
-            {!categories.length && loading && (
+            {agentScope &&
+              matchedAgents.map((agent, index) => (
+                <button
+                  key={agent.key}
+                  id={`${listId}-${index}`}
+                  type="button"
+                  role="option"
+                  aria-selected={activeIndex === index}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-accent",
+                    activeIndex === index && "bg-accent",
+                  )}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => choose(index)}
+                >
+                  <Badge variant="outline">{swt("interface.m2896")}</Badge>
+                  <span className="truncate text-sm">{agent.name}</span>
+                  <span className="ml-auto shrink-0 font-mono text-muted-foreground text-xs">{agent.key}</span>
+                </button>
+              ))}
+            {agentScope && !matchedAgents.length && (
+              <div role="status" className="p-3 text-muted-foreground text-sm">
+                {swt("interface.m2277")}</div>
+            )}
+            {!agentScope && !categories.length && loading && (
               <div role="status" className="flex items-center gap-2 p-3 text-muted-foreground text-sm">
                 <Loader2Icon className="size-4 animate-spin" />
                 {swt("interface.m2195")}</div>
             )}
-            {!categories.length && !loading && error && (
+            {!agentScope && !categories.length && !loading && error && (
               <div role="alert" className="p-3 text-destructive text-sm">
                 {swt("interface.m2275")}{error}{swt("interface.m2276")}</div>
             )}
-            {!categories.length && !loading && !error && !items.length && (
+            {!agentScope && !categories.length && !loading && !error && !items.length && (
               <div role="status" className="p-3 text-muted-foreground text-sm">
                 {swt("interface.m2277")}</div>
             )}
-            {items.map((item, index) => (
+            {!agentScope && items.map((item, index) => (
               <button
                 key={`${item.kind}:${item.id}`}
                 id={`${listId}-${index}`}
@@ -310,7 +349,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
               </button>
             ))}
           </div>
-          {!categories.length && (
+          {!categories.length && !agentScope && (
             <p className="px-2 py-1 text-muted-foreground text-xs">
               {loadingMore && <span role="status">{swt("interface.m2278")}</span>}
               {!loadingMore && nextCursor && (

@@ -211,6 +211,8 @@ var builtinAgents = []builtinAgent{
 	{"auto", "Auto", "assistant", "Platform assistant: manage tasks (create, inspect, pause, hint) and assets, and create or edit skills, custom tools, and MCP servers.", nil, false, nil},
 	// The standalone penetration-testing agent handles reconnaissance through wrap-up via chat, planning, executing, and validating independently. Interactive shell is enabled by default.
 	{"pentest", "Penetration testing", "assistant", "Independent penetration-testing agent: handles reconnaissance, attack-surface discovery, exploitation, verification, and wrap-up with its own planning, execution, and adversarial validation.", nil, true, intp(0)},
+	// The chain analyst correlates existing findings from chat; it reads stored evidence and may queue retests of selected findings, but never probes new targets or changes finding severity.
+	{"chain_analyst", "Chain Vulnerability Analyst", "assistant", "Correlates existing findings, assets, traffic and task evidence into an attack chain with verified, potential and blocked links; advisory severity based on demonstrated end impact.", nil, false, intp(2400)},
 }
 
 // seedBuiltins inserts built-ins and updates only exact bundled metadata defaults.

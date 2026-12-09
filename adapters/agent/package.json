@@ -1,18 +1,24 @@
 {
   "name": "artifex-mcp-server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "start": "node src/mcp.js",
-    "test": "node --test test/client.test.js",
+    "start": "node src/bin.js",
+    "test": "node --test test/client.test.js test/server.test.js test/tools.test.js",
     "test:e2e": "node --test test/e2e.test.js",
-    "check": "node --check src/client.js && node --check src/tools.js && node --check src/mcp.js && node --check pi-extension.js"
+    "check": "node --check src/client.js && node --check src/tools.js && node --check src/mcp.js && node --check src/bin.js && node --check pi-extension.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.0",
     "zod": "4.6.5"
   },
-  "pi": { "extensions": ["./pi-extension.js"] }
+  "pi": {
+    "extensions": [
+      "./pi-extension.js"
+    ]
+  }
 }

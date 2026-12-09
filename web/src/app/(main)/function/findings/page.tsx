@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ChainAnalysisDialog } from "@/components/chain-analysis-dialog";
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
@@ -160,6 +161,7 @@ export default function FindingsPage() {
   const [pageSize, setPageSize] = React.useState(10);
   const [deepenFinding, setDeepenFinding] = React.useState<Finding | null>(null);
   const [retestFinding, setRetestFinding] = React.useState<Finding | null>(null);
+  const [chainFinding, setChainFinding] = React.useState<Finding | null>(null);
   const [activeRetests, setActiveRetests] = React.useState<Record<string, ActiveFindingRetest>>({});
   const activeRetestFingerprint = Object.values(activeRetests)
     .map((item) => item.id)
@@ -786,6 +788,7 @@ export default function FindingsPage() {
     onSave: saveEdit,
     onStatusChange: updateStatus,
     onRetest: setRetestFinding,
+    onChainAnalysis: setChainFinding,
     activeRetests,
     onDeepen: openDeepen,
     onDelete: deleteFinding,
@@ -1131,6 +1134,9 @@ export default function FindingsPage() {
         )}
       </div>
 
+      {chainFinding?.finding_id ? (
+        <ChainAnalysisDialog finding={chainFinding} onClose={() => setChainFinding(null)} />
+      ) : null}
       {retestFinding?.finding_id ? (
         <FindingRetestDialog
           key={retestFinding.finding_id}

@@ -250,6 +250,32 @@ func init() {
 	RegisterZH("[evidence] tool schema: %v", "[evidence] 工具 schema：%v")
 	RegisterZH("[evidence] upgrade tool %s: %v", "[evidence] 升級工具 %s：%v")
 	RegisterZH("[retest %d] finish: %v", "[retest %d] 結束：%v")
+	// --- server/chat_participants.go + server/conversation_multiagent.go ---
+	RegisterZH("Invalid agent key: %s", "無效的 Agent 金鑰：%s")
+	RegisterZH("A joint conversation needs at least %d agents", "聯合對話至少需要 %d 個 Agent")
+	RegisterZH("A joint conversation supports at most %d agents", "聯合對話最多支援 %d 個 Agent")
+	RegisterZH("Agent %s does not exist", "Agent %s 不存在")
+	RegisterZH("Agent %s is disabled", "Agent %s 已停用")
+	RegisterZH("Agent %s is unavailable", "Agent %s 目前無法使用")
+	RegisterZH("Agent %s cannot take part in a conversation", "Agent %s 無法參與對話")
+	RegisterZH("Participants are fixed when a conversation starts; start a new conversation to include %s", "參與者在對話建立時即固定；若要加入 %s，請開啟新的對話")
+	RegisterZH("A joint retest must include the retest agent", "聯合複測必須包含複測 Agent")
+	RegisterZH("%s has no usable LLM configuration", "%s 沒有可用的 LLM 設定")
+	RegisterZH("The joint conversation reached its time limit", "聯合對話已達到時間上限")
+	RegisterZH("No participant completed the evidence pass", "沒有參與者完成證據階段")
+	RegisterZH("evidence pass", "證據階段")
+	RegisterZH("review pass", "審閱階段")
+	RegisterZH("adjudication", "裁決")
+	RegisterZH("(%s · %s failed: %s)", "（%s · %s 失敗：%s）")
+	RegisterZH("…(truncated for forwarding; %d characters total)", "…（轉交時已截斷；共 %d 個字元）")
+	RegisterZH("[Joint conversation · evidence pass]\nParticipants: %s. You are %s (%s).\nGive your own evidence-based assessment of the request below: what you verified from the available evidence, what you cannot confirm, and your severity or retest view with the reasoning behind it. Do not speculate beyond evidence; name what is missing. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s",
+		"[聯合對話 · 證據階段]\n參與者：%s。你是 %s（%s）。\n請針對以下請求提出你自己的證據導向評估：你根據現有證據驗證了什麼、哪些無法確認，以及你對嚴重性或複測結果的看法與依據。不要超出證據推測；請指出缺少什麼。回覆開頭請先寫一行標明本階段與你的 Agent 名稱。\n\n── 請求 ──\n%s")
+	RegisterZH("[Joint conversation · review pass]\nParticipants: %s. You are %s (%s).\nBelow is the evidence pass from the other participants. Confirm what holds, contest what does not, and state which evidence would settle each disagreement. Do not repeat your whole report. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s\n\n── Other participants' evidence ──\n%s",
+		"[聯合對話 · 審閱階段]\n參與者：%s。你是 %s（%s）。\n以下是其他參與者的證據階段內容。請確認成立的部分、反駁不成立的部分，並指出何種證據可以解決每一項分歧。不要重複整份報告。回覆開頭請先寫一行標明本階段與你的 Agent 名稱。\n\n── 請求 ──\n%s\n\n── 其他參與者的證據 ──\n%s")
+	RegisterZH("[Joint conversation · adjudication]\nParticipants: %s. You are %s (%s) and write the joint assessment.\nWeigh the evidence and reviews below and produce: 1) the agreed conclusions, 2) the points still unverified, 3) the final severity with its evidence-based rationale. Do not raise or lower severity on discussion alone — every change needs cited evidence. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s\n\n── Evidence and reviews ──\n%s",
+		"[聯合對話 · 裁決]\n參與者：%s。你是 %s（%s），負責撰寫聯合評估。\n請權衡以下證據與審閱意見並產出：1）共識結論，2）仍未驗證的重點，3）最終嚴重性及其證據依據。不得僅因討論而調升或調降嚴重性——任何變更都必須引用證據。回覆開頭請先寫一行標明本階段與你的 Agent 名稱。\n\n── 請求 ──\n%s\n\n── 證據與審閱 ──\n%s")
+	RegisterZH("\n\nSave the joint conclusion with record_finding_retest_result: the verdict must follow the evidence, and the evidence field must cover the checks performed by every participant.",
+		"\n\n請以 record_finding_retest_result 儲存聯合結論：結論必須依循證據，且 evidence 欄位必須涵蓋每位參與者實際執行的檢查。")
 	// --- server_conversations.go ---
 	RegisterZH("agent_key is required", "必須提供 agent_key")
 	RegisterZH("agent_key must not exceed %d characters", "agent_key 不得超過 %d 個字元")
