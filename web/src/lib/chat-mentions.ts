@@ -146,6 +146,15 @@ export function scanAgentMentions(value: string, agents: readonly AgentMentionOp
   return scan;
 }
 
+// stripAgentMentions removes every agent token that resolves, mirroring the
+// server's strip: a mention-only draft then reads as empty here, not as a 400.
+export function stripAgentMentions(value: string, agents: readonly AgentMentionOption[]): string {
+  if (!agents.length) return value.trim();
+  return value
+    .replace(agentTokenPattern, (token, inner: string) => (matchAgentToken(inner, agents) ? "" : token))
+    .trim();
+}
+
 // parseAgentMentions returns the participant keys named in the message, in
 // first-appearance order, using the same rules as the server.
 export function parseAgentMentions(value: string, agents: readonly AgentMentionOption[]): string[] {

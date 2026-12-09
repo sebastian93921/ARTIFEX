@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1506,4 +1508,88 @@ func TestQueuedRetestSeedFlagOnlyAfterAllBindsSucceed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestParentDeleteKeepsExternalRetestsAndCleansOwnedWorkspaces is the M2
+// regression: deleting a parent aborts only the child threads it owns. A skipped
+// queue row may link a retest another conversation (or an operator) started, and
+// that run must survive; the owned child's workspace must still be removed.
+func TestParentDeleteKeepsExternalRetestsAndCleansOwnedWorkspaces(t *testing.T) {
+	s, _ := newRetestServer(t)
+	parent, err := s.m.pg.CreateConversation("auto", "parent delete", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := s.m.pg.CreateConversation("auto", "owned child", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	external, err := s.m.pg.CreateConversation("auto", "external retest", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.m.pg.Exec(`DELETE FROM conversations WHERE id=ANY($1::bigint[])`, []int64{parent.ID, child.ID, external.ID})
+	})
+	if _, err := s.m.pg.Exec(`UPDATE conversations SET parent_conversation_id=$1 WHERE id=$2`, parent.ID, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	finding, err := s.m.pg.AddFinding(0, 0, "parent-delete-test", "queued finding", "high", "s", "e", "parent-delete-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM findings WHERE worker='parent-delete-test'`) })
+	if _, err := s.m.pg.Exec(`INSERT INTO conversation_retest_queue(parent_conversation_id,finding_id,position,status,conversation_id,finished_at)
+		VALUES ($1,$2,1,'skipped',$3,now())`, parent.ID, finding, external.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	workspace := func(convID int64) string {
+		dir := filepath.Join(s.m.dir, "sessions", s.convBusyKey(convID))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "artifact.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	childDir := workspace(child.ID)
+	externalDir := workspace(external.ID)
+	if err := os.MkdirAll(filepath.Join(s.m.dir, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var childCancels, externalCancels int
+	s.chatMu.Lock()
+	s.chatCancel[s.convBusyKey(child.ID)] = func(error) { childCancels++ }
+	s.chatCancel[s.convBusyKey(external.ID)] = func(error) { externalCancels++ }
+	s.chatMu.Unlock()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/api/conversations/"+strconv.FormatInt(parent.ID, 10), nil)
+	req.SetPathValue("id", strconv.FormatInt(parent.ID, 10))
+	s.pgDeleteConversation(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	if childCancels != 1 {
+		t.Fatalf("owned child cancellations = %d, want 1", childCancels)
+	}
+	if externalCancels != 0 {
+		t.Fatalf("external retest was cancelled %d times", externalCancels)
+	}
+	if kept, err := s.m.pg.GetConversation(external.ID); err != nil || kept == nil {
+		t.Fatalf("external conversation removed: %+v %v", kept, err)
+	}
+	if _, err := os.Stat(childDir); !os.IsNotExist(err) {
+		t.Fatalf("owned child workspace still on disk: %v", err)
+	}
+	if _, err := os.Stat(externalDir); err != nil {
+		t.Fatalf("external workspace removed: %v", err)
+	}
+	s.chatMu.Lock()
+	delete(s.chatCancel, s.convBusyKey(child.ID))
+	delete(s.chatCancel, s.convBusyKey(external.ID))
+	s.chatMu.Unlock()
 }

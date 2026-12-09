@@ -129,6 +129,18 @@ func (s *Server) chatUploadSession(w http.ResponseWriter, r *http.Request, sessi
 		writeErr(w, 400, "Invalid ID")
 		return
 	}
+	// Match scope=task and the /api/conversations/{id} handlers: a session upload
+	// must belong to an existing conversation, otherwise the request would create
+	// an orphan workspace for an id that can never be deleted or cleaned.
+	conv, err := s.m.pg.GetConversation(convID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if conv == nil {
+		writeErr(w, http.StatusNotFound, locale.Text(lang, "conversation not found"))
+		return
+	}
 	busyKey := s.convBusyKey(convID)
 	if !s.beginConversationCleaning(busyKey) {
 		writeErr(w, http.StatusConflict, locale.Text(lang, "This conversation is processing the previous message; please wait"))

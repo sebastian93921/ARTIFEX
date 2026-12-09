@@ -736,3 +736,57 @@ func TestCleanWorkspaceKeepsRootAndSyncsArtifacts(t *testing.T) {
 		t.Fatalf("second clean: %d", rec.Code)
 	}
 }
+
+// TestWorkspaceSubdirectorySymlinksResolveAgainstTheRoot is the H3 regression: a
+// relative ../ link keeps its target's classification (so an .html link to a .bin
+// payload cannot be served as HTML), and an absolute link that points elsewhere in
+// the workspace resolves from the workspace root, not the link's own directory.
+func TestWorkspaceSubdirectorySymlinksResolveAgainstTheRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges")
+	}
+	s, pg := conversationTestServer(t)
+	conv := createTestConversation(t, pg)
+	root := s.conversationWorkspaceDir(conv.ID)
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "payload.bin"), []byte{0x00, 0x01, 0x02}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "report.html"), []byte("<h1>report</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../payload.bin", filepath.Join(root, "sub", "alias.html")); err != nil {
+		t.Fatal(err)
+	}
+	absolute := filepath.Join(root, "report.html")
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		absolute = filepath.Join(real, "report.html")
+	}
+	if err := os.Symlink(absolute, filepath.Join(root, "sub", "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := wsRequest(t, s.previewConversationWorkspaceFile, conv.ID, "?path=sub/alias.html", 0)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("relative ../ link preview = %d %s, want 415 for its download-only target", rec.Code, rec.Body.String())
+	}
+	rec = wsRequest(t, s.downloadConversationWorkspaceFile, conv.ID, "?path=sub/alias.html", 0)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("relative ../ link download = %d %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/octet-stream" {
+		t.Fatalf("relative ../ link download content type = %q", ct)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "payload.bin") {
+		t.Fatalf("download disposition = %q, want the resolved target name", cd)
+	}
+	rec = wsRequest(t, s.previewConversationWorkspaceFile, conv.ID, "?path=sub/link", 0)
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("absolute subdirectory link preview = %d %q %s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "report") {
+		t.Fatalf("absolute subdirectory link served the wrong file: %q", body)
+	}
+}

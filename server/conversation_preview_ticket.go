@@ -6,10 +6,8 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -28,6 +26,9 @@ const (
 	previewTicketParam = "preview_ticket"
 	previewTicketTTL   = 2 * time.Minute
 	previewTicketV1    = 1
+	// previewTicketDomain separates the ticket MAC from every other use of the
+	// JWT key (a domain-separated HMAC cannot be transplanted across protocols).
+	previewTicketDomain = "artifex-preview-ticket-v1\x00"
 )
 
 type previewTicketClaims struct {
@@ -67,6 +68,7 @@ func workspacePreviewResource(rel string) string {
 
 func (s *Server) previewTicketSignature(body string) string {
 	mac := hmac.New(sha256.New, s.jwtKey)
+	mac.Write([]byte(previewTicketDomain))
 	mac.Write([]byte(body))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
@@ -191,21 +193,37 @@ func (s *Server) mintConversationWorkspacePreviewTicket(w http.ResponseWriter, r
 	}
 	lang := responseLanguage(w)
 	rel := r.URL.Query().Get("path")
-	abs, err := workspacePath(s.conversationWorkspaceDir(c.ID), rel)
+	// Resolve and classify through the pinned workspace root, exactly like the
+	// serving path, so a symlinked root or link cannot mint a ticket for a file
+	// the preview route would refuse (or serve under another type).
+	root, err := s.openConversationWorkspace(c.ID, false)
 	if err != nil {
-		if errors.Is(err, errWorkspaceEscape) {
-			writeErr(w, http.StatusBadRequest, locale.Text(lang, "The path is outside the conversation workspace"))
-			return
-		}
-		writeErr(w, http.StatusNotFound, locale.Text(lang, "File not found"))
+		s.writeWorkspaceAccessError(w, err, "File not found", lang)
 		return
 	}
-	fi, err := os.Stat(abs)
+	defer root.Close()
+	f, err := openWorkspaceFile(root, rel)
+	if err != nil {
+		s.writeWorkspaceAccessError(w, err, "File not found", lang)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
 		writeErr(w, http.StatusNotFound, locale.Text(lang, "File not found"))
 		return
 	}
-	if artifactPreviewKind(filepath.Base(abs), artifactMIME(filepath.Base(abs))) == "download" {
+	clean, err := workspaceRel(rel)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, locale.Text(lang, "The path is outside the conversation workspace"))
+		return
+	}
+	name, err := workspaceDisplayName(root, clean)
+	if err != nil {
+		s.writeWorkspaceAccessError(w, err, "File not found", lang)
+		return
+	}
+	if artifactPreviewKind(name, artifactMIME(name)) == "download" {
 		writeErr(w, http.StatusUnsupportedMediaType, locale.Text(lang, "Preview is not available for this file type"))
 		return
 	}

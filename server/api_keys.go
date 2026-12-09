@@ -289,6 +289,27 @@ func singleNumericSegment(path, prefix string) (string, bool) {
 	return rest, true
 }
 
+// requireAPIKeyTaskOwner enforces the same task-ownership boundary the /api/tasks
+// middleware applies, for API-key requests on routes outside /api/tasks (the
+// exploration findings surface). Admin JWT/cookie requests are unaffected.
+func (s *Server) requireAPIKeyTaskOwner(w http.ResponseWriter, r *http.Request, taskID string) bool {
+	key := apiKeyPrincipal(r)
+	taskID = strings.TrimSpace(taskID)
+	if key == nil || taskID == "" {
+		return true
+	}
+	owned, err := s.m.pg.TaskOwnedBy(r.Context(), taskID, key.Owner)
+	if err != nil {
+		writeErr(w, 503, "Task storage unavailable")
+		return false
+	}
+	if !owned {
+		writeErr(w, 404, "Task not found")
+		return false
+	}
+	return true
+}
+
 func (s *Server) taskStatusAPI(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {

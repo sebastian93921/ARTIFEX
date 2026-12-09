@@ -2070,11 +2070,29 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 	// With task, task overview/Findings tabs read exploration_nodes while the task exists.
 	q := r.URL.Query()
 	taskParam := q.Get("task")
+	// An API key is confined to its owner's tasks here as well, because these
+	// routes are not under /api/tasks and would otherwise skip the middleware's
+	// ownership check.
+	key := apiKeyPrincipal(r)
+	if taskParam != "" && !s.requireAPIKeyTaskOwner(w, r, taskParam) {
+		return
+	}
 	if taskParam == "" {
 		// page/limit requests server pagination {items,total,...}; otherwise return a raw array for dashboard aggregation,
 		// matching intents endpoint compatibility. Filtering/sorting is consistently delegated to SQL.
 		if q.Get("page") == "" && q.Get("limit") == "" {
-			fs, _ := s.m.pg.ListFindings(500)
+			var fs []*db.DBFinding
+			if key != nil {
+				// Owner scoping needs the tasks join, so this branch borrows the
+				// paginated query instead of the unfiltered dashboard listing.
+				var err error
+				if fs, _, err = s.m.pg.ListFindingsPage(db.FindingFilter{Owner: key.Owner}, 1, 500); err != nil {
+					writeError(w, 500, err)
+					return
+				}
+			} else {
+				fs, _ = s.m.pg.ListFindings(500)
+			}
 			assets := s.resolveFindingAssets(fs)
 			out := make([]FindingDTO, 0, len(fs))
 			for _, f := range fs {
@@ -2085,7 +2103,16 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		}
 		page := findingPaginationParam(q.Get("page"), 1, 0)
 		limit := findingPaginationParam(q.Get("limit"), 20, 200)
-		fs, total, err := s.m.pg.ListFindingsPage(findingFilterFromQuery(q), page, limit)
+		filter := findingFilterFromQuery(q)
+		if key != nil {
+			if tid, err := strconv.ParseInt(filter.TaskID, 10, 64); err == nil && tid > 0 {
+				if !s.requireAPIKeyTaskOwner(w, r, filter.TaskID) {
+					return
+				}
+			}
+			filter.Owner = key.Owner
+		}
+		fs, total, err := s.m.pg.ListFindingsPage(filter, page, limit)
 		if err != nil {
 			writeError(w, 500, err)
 			return
@@ -2227,9 +2254,23 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
+	// An API key may only read findings of its own tasks. A finding whose task was
+	// deleted carries no ownership metadata, so it is not readable through a key.
+	if apiKeyPrincipal(r) != nil {
+		if f.TaskID == nil {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+		if !s.requireAPIKeyTaskOwner(w, r, strconv.FormatInt(*f.TaskID, 10)) {
+			return
+		}
+	}
 	assets := s.resolveAssetIDs(f.AssetIDs)
 	dto := findingFromDB(f, assets)
 	if contextTaskID := strings.TrimSpace(r.URL.Query().Get("context_task")); contextTaskID != "" {
+		if !s.requireAPIKeyTaskOwner(w, r, contextTaskID) {
+			return
+		}
 		contextTask := s.m.ResolveTask(contextTaskID)
 		if contextTask == nil {
 			writeErr(w, 404, "context task not found")

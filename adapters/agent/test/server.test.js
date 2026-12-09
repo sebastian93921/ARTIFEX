@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -55,6 +55,43 @@ async function post(url, { key = READ_KEY, scopes = "mcp:read", body, headers = 
       ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(scopes ? { "X-Artifex-Mcp-Scopes": scopes } : {}),
       ...headers },
   });
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
+}
+
+// A POST whose body is written only partially and never ended, like a client
+// stalled mid-upload. The promise settles when a response arrives or the socket
+// is destroyed.
+function slowPost(port, prefix, length) {
+  const req = request({
+    host: "127.0.0.1", port, path: "/mcp", method: "POST",
+    headers: { "Content-Type": "application/json", "Content-Length": length,
+      Authorization: `Bearer ${READ_KEY}`, "X-Artifex-Mcp-Scopes": "mcp:read" },
+  });
+  const result = { status: null, retryAfter: null };
+  const promise = new Promise((resolve) => {
+    const settle = () => resolve(result);
+    req.on("response", (res) => {
+      result.status = res.statusCode;
+      result.retryAfter = res.headers["retry-after"] ?? null;
+      res.resume();
+      res.on("end", settle);
+      res.on("error", settle);
+    });
+    req.on("error", settle);
+  });
+  req.write(prefix);
+  return { req, promise };
 }
 
 const initialize = { jsonrpc: "2.0", id: 1, method: "initialize",
@@ -216,4 +253,96 @@ test("configuration accepts only loopback listen addresses", async () => {
   const withSecrets = serverConfigFromEnv({ ARTIFEX_TOKEN: "env-token", ARTIFEX_PASSWORD: "env-password" });
   assert.equal(withSecrets.token, "");
   assert.equal(withSecrets.password, "");
+});
+
+// M5-a: the in-flight slot is reserved before readBody(), so stalled uploads
+// cannot oversubscribe the 64-request budget.
+test("slow request bodies count toward the in-flight cap", async (t) => {
+  const url = await runtime(t, await backend(t));
+  const port = Number(new URL(url).port);
+  const prefix = '{"jsonrpc":"2.0","id":900,"method":"initialize","params":{';
+  const opens = Array.from({ length: 70 }, () => slowPost(port, prefix, prefix.length + 2048));
+  t.after(() => { for (const open of opens) open.req.destroy(); });
+
+  const results = [];
+  for (const open of opens) open.promise.then((result) => results.push(result));
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && !results.some((result) => result.status === 503)) await delay(25);
+  const refused = results.filter((result) => result.status === 503);
+  assert.ok(refused.length >= 1, "at least one stalled upload must be refused");
+  assert.equal(refused[0].retryAfter, "1");
+
+  // Abort the stalled uploads; their slots must be released for a normal call.
+  for (const open of opens) open.req.destroy();
+  let accepted;
+  const retryUntil = Date.now() + 5000;
+  while (Date.now() < retryUntil) {
+    accepted = await post(url, { body: initialize });
+    if (accepted.status === 200) break;
+    assert.equal(accepted.status, 503);
+    await delay(50);
+  }
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).result.serverInfo.name, "artifex-mcp-server");
+});
+
+// M5-b: two clients sharing one key and one JSON-RPC id each keep their own
+// controller. Asserted behaviour: finishing the first call does not remove the
+// second's registration, and a notifications/cancelled sent afterwards still
+// aborts the second backend request (the first was already answered). A
+// cancellation while both are running aborts both, by design.
+test("same key and JSON-RPC id: one call finishing keeps the other cancellable", async (t) => {
+  const calls = [];
+  const base = await backend(t, (req, res) => {
+    if (req.method === "GET" && req.url === "/api/tasks") {
+      const entry = { res, aborted: false };
+      res.on("close", () => { if (!res.writableEnded) entry.aborted = true; });
+      calls.push(entry);
+      return;
+    }
+    res.setHeader("Content-Type", "application/json");
+    res.end("{}");
+  });
+  const url = await runtime(t, base);
+  const call = { jsonrpc: "2.0", id: 7, method: "tools/call",
+    params: { name: "artifex_list_tasks", arguments: {} } };
+  const settled = [post(url, { body: call }), post(url, { body: call })].map(async (response, i) => {
+    const res = await response;
+    return { i, status: res.status, body: await res.json() };
+  });
+
+  const deadline = Date.now() + 3000;
+  while (calls.length < 2 && Date.now() < deadline) await delay(20);
+  assert.equal(calls.length, 2, "both same-key calls must reach the backend");
+
+  // Answer the first backend call; its cleanup must leave the second registered.
+  calls[0].res.setHeader("Content-Type", "application/json");
+  calls[0].res.end(JSON.stringify({ tasks: [], active: "" }));
+  const first = await withTimeout(Promise.race(settled.map((promise, i) => promise.then((value) => ({ i, value })))),
+    3000, "first same-id call");
+  assert.equal(first.value.status, 200);
+  assert.equal(first.value.body.result.isError, undefined);
+
+  const cancel = await post(url, { body: { jsonrpc: "2.0", method: "notifications/cancelled",
+    params: { requestId: 7, reason: "test" } } });
+  assert.equal(cancel.status, 202);
+
+  const second = await withTimeout(settled[1 - first.i], 3000, "second same-id call");
+  assert.equal(second.status, 200);
+  assert.equal(second.body.result.isError, true);
+  assert.match(second.body.result.content[0].text, /cancelled/);
+  assert.equal(calls[0].aborted, false);
+  const abortDeadline = Date.now() + 2000;
+  while (!calls[1].aborted && Date.now() < abortDeadline) await delay(20);
+  assert.equal(calls[1].aborted, true);
+});
+
+test("a direct local caller cannot drive the runtime without the gateway secret", async (t) => {
+  const upstream = await backend(t);
+  const url = await runtime(t, upstream, { localSecret: "loopback-only-secret" });
+  const body = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+  assert.equal((await post(url, { body })).status, 403);
+  assert.equal((await post(url, { body, headers: { "X-Artifex-Mcp-Local": "wrong" } })).status, 403);
+  const allowed = await post(url, { body, headers: { "X-Artifex-Mcp-Local": "loopback-only-secret" } });
+  assert.equal(allowed.status, 200);
 });

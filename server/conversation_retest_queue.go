@@ -660,15 +660,17 @@ func (s *Server) stopConversationRetests(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"stopped": pending, "running": running})
 }
 
-// cancelChildConversations aborts the child turns queued under a parent before
-// the parent's cascade deletes them.
-func (s *Server) cancelChildConversations(parentConvID int64) {
+// cancelChildConversations aborts the owned child turns of a parent before the
+// parent's cascade deletes their rows, and returns their ids so the caller can
+// remove the workspaces the cascade leaves behind.
+func (s *Server) cancelChildConversations(parentConvID int64) []int64 {
 	ids, err := s.m.pg.ChildConversationIDs(parentConvID)
 	if err != nil {
 		log.Printf(locale.Text(locale.ServerDefault(), "[conv %d] child retests: %v"), parentConvID, err)
-		return
+		return nil
 	}
 	for _, id := range ids {
 		s.cancelConversation(id)
 	}
+	return ids
 }

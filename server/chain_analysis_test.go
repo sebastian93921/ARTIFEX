@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -300,9 +301,14 @@ func TestChainAnalysisNoUnconfirmedExecution(t *testing.T) {
 		t.Fatal("analysis produced a result without confirmation")
 	}
 	ctx := intercept.WithConvID(t.Context(), conv.ID)
+	// A direct tool call stands in for the analyst's adjudication phase of its own
+	// run; Phase 1 (no adjudication marker) must not be able to seal the result.
+	saveCtx := agent.WithRunInfo(withChainAdjudication(ctx, conv.ID, db.ChainAnalystAgentKey),
+		agent.RunInfo{SessionID: multiAgentSessionID(conv.ID, db.ChainAnalystAgentKey)})
+	phase1Ctx := agent.WithRunInfo(ctx, agent.RunInfo{SessionID: multiAgentSessionID(conv.ID, db.ChainAnalystAgentKey)})
 	// A conclusion naming an unselected finding is refused.
 	bad := json.RawMessage(fmt.Sprintf(`{"links":[{"from_finding_id":%d,"to_finding_id":%d,"status":"verified","evidence":"x"}],"severity":{"rationale":"r"},"summary":"s"}`, source, outside))
-	res, err := f.s.chainAnalysisTools()[1].Call(ctx, bad, nil)
+	res, err := f.s.chainAnalysisTools()[1].Call(saveCtx, bad, nil)
 	if err != nil || !res.IsError {
 		t.Fatalf("out-of-scope link accepted: %v %s", err, res.Flatten())
 	}
@@ -315,21 +321,28 @@ func TestChainAnalysisNoUnconfirmedExecution(t *testing.T) {
 		`{"links":[],"severity":{"recommended":"high","rationale":"r"},"summary":"s"}`,
 		`{"links":[],"summary":" "}`,
 	} {
-		res, err := f.s.chainAnalysisTools()[1].Call(ctx, json.RawMessage(body), nil)
+		res, err := f.s.chainAnalysisTools()[1].Call(saveCtx, json.RawMessage(body), nil)
 		if err != nil || !res.IsError {
 			t.Fatalf("invalid conclusion accepted: %s %v %s", body, err, res.Flatten())
 		}
+	}
+	// The evidence pass has no adjudication marker, so it cannot lock Phase 3 out.
+	if res, err := f.s.chainAnalysisTools()[1].Call(phase1Ctx, json.RawMessage(`{"links":[],"severity":{"rationale":"early"},"summary":"sealed too early"}`), nil); err != nil || !res.IsError {
+		t.Fatalf("phase 1 sealed the conclusion: %v %s", err, res.Flatten())
+	}
+	if sealed, _ := f.s.m.pg.ChainAnalysisForConversation(t.Context(), conv.ID); sealed.Result != nil {
+		t.Fatalf("phase 1 wrote a result: %s", sealed.Result)
 	}
 	// Empty summary variants and no-conversation calls are refused too.
 	if res, _ := f.s.chainAnalysisTools()[0].Call(t.Context(), nil, nil); !res.IsError {
 		t.Fatal("chain context accepted outside a conversation")
 	}
 	// A valid conclusion saves once; a different second one is refused.
-	res, err = f.s.chainAnalysisTools()[1].Call(ctx, json.RawMessage(`{"links":[],"severity":{"rationale":"no path"},"summary":"no chain demonstrated"}`), nil)
+	res, err = f.s.chainAnalysisTools()[1].Call(saveCtx, json.RawMessage(`{"links":[],"severity":{"rationale":"no path"},"summary":"no chain demonstrated"}`), nil)
 	if err != nil || res.IsError {
 		t.Fatalf("valid conclusion refused: %v %s", err, res.Flatten())
 	}
-	res, err = f.s.chainAnalysisTools()[1].Call(ctx, json.RawMessage(`{"links":[],"severity":{"rationale":"different"},"summary":"different"}`), nil)
+	res, err = f.s.chainAnalysisTools()[1].Call(saveCtx, json.RawMessage(`{"links":[],"severity":{"rationale":"different"},"summary":"different"}`), nil)
 	if err != nil || !res.IsError {
 		t.Fatalf("second conclusion accepted: %v %s", err, res.Flatten())
 	}
@@ -344,5 +357,128 @@ func TestChainAnalysisNoUnconfirmedExecution(t *testing.T) {
 	}
 	if err := f.s.m.pg.FinishChainAnalysis(analysis.ID, "stopped", "test"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestChainAnalysisToolsReachTheAnalystThroughHostPipeline is the H1 regression:
+// the seeded chain tools must arrive through the real hostTools/wireAgentAugment
+// path, because production installs no test ToolAugment stub. Without this wiring
+// the HTTP preflight passes but every run fails at finishChainAnalysis.
+func TestChainAnalysisToolsReachTheAnalystThroughHostPipeline(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		t.Skip("test postgres not configured")
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{ctx: context.Background(), m: &Manager{pg: pg, dir: t.TempDir(), tasks: map[string]*Task{}},
+		chatBusy: map[string]bool{}, chatCancel: map[string]context.CancelCauseFunc{}, retestQueuePumps: map[int64]bool{}}
+	s.seedChainAnalyst()
+	oldAugment, oldResolve := agent.ToolAugment, agent.ToolResolve
+	t.Cleanup(func() {
+		agent.ToolAugment, agent.ToolResolve = oldAugment, oldResolve
+		_, _ = pg.Exec(`DELETE FROM settings WHERE key IN ('chain_analyst_tool_bindings_v1')`)
+		pg.Close()
+	})
+	wireAgentAugment(pg, t.TempDir(), s.hostTools)
+	wireTools(pg, nil)
+
+	chainToolNames := []string{"get_chain_analysis_context", "save_chain_analysis_result",
+		"search_findings", "queue_finding_retests", "collect_finding_retest_results"}
+	tools, _, cleanup := agent.AugmentTools(context.Background(), db.ChainAnalystAgentKey, actool.DefaultTools())
+	cleanup()
+	names := map[string]bool{}
+	for _, tool := range tools {
+		names[tool.Name()] = true
+	}
+	for _, want := range chainToolNames {
+		if !names[want] {
+			t.Fatalf("chain analyst is missing %s through hostTools: %v", want, names)
+		}
+	}
+	// Binding still decides visibility: another agent never receives them.
+	other, _, cleanupOther := agent.AugmentTools(context.Background(), "auto", actool.DefaultTools())
+	cleanupOther()
+	for _, tool := range other {
+		if tool.Name() == "save_chain_analysis_result" || tool.Name() == "get_chain_analysis_context" {
+			t.Fatalf("chain tool leaked to auto: %s", tool.Name())
+		}
+	}
+}
+
+// TestChainAnalysisRunIsAnalysisOnly is the H4 regression: every participant of a
+// chain-analysis thread runs read/analysis-only, so injected evidence text cannot
+// turn the turn into shell, file-write, fetch or MCP activity.
+func TestChainAnalysisRunIsAnalysisOnly(t *testing.T) {
+	f := newChainServer(t)
+	var mu sync.Mutex
+	offered := map[string]bool{}
+	f.useProvider(chainProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		mu.Lock()
+		for _, tool := range req.Tools {
+			offered[tool.Name] = true
+		}
+		mu.Unlock()
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("evidence pass")}}, "end_turn", llm.Usage{}, nil
+	}})
+	w := chainRequest(f.s.startFindingChainAnalysis, http.MethodPost, f.ids[0], fmt.Sprintf(`{"finding_ids":[%d]}`, f.ids[1]))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	waitChainIdle(t, f.s)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(offered) == 0 {
+		t.Fatal("provider saw no tools")
+	}
+	for _, banned := range []string{"Bash", "Write", "Edit", "MultiEdit", "Skill"} {
+		if offered[banned] {
+			t.Fatalf("analysis-only run was offered %s: %v", banned, offered)
+		}
+	}
+	for name := range offered {
+		if strings.HasPrefix(name, "shell_") || strings.HasPrefix(name, "mcp__") {
+			t.Fatalf("analysis-only run was offered %s: %v", name, offered)
+		}
+	}
+	if !offered["get_chain_analysis_context"] || !offered["save_chain_analysis_result"] {
+		t.Fatalf("chain tools missing from the analysis-only run: %v", offered)
+	}
+}
+
+// TestChainAnalystBindingsMigrateOnce is the L3 regression: the default read
+// bindings are a one-time migration, so a restart cannot silently re-add a tool an
+// operator deliberately unbound from the chain analyst.
+func TestChainAnalystBindingsMigrateOnce(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		t.Skip("test postgres not configured")
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: &Manager{pg: pg}}
+	t.Cleanup(func() {
+		_ = pg.AddAgentToToolBinding(db.ChainAnalystAgentKey, []string{"search_findings"})
+		_, _ = pg.Exec(`DELETE FROM settings WHERE key='chain_analyst_tool_bindings_v1'`)
+		pg.Close()
+	})
+	if _, err := pg.Exec(`DELETE FROM settings WHERE key='chain_analyst_tool_bindings_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	s.seedChainAnalyst()
+	if err := pg.RemoveAgentFromTool(db.ChainAnalystAgentKey, "search_findings"); err != nil {
+		t.Fatal(err)
+	}
+	s.seedChainAnalyst()
+	tool, err := pg.GetTool("search_findings")
+	if err != nil || tool == nil {
+		t.Fatalf("search_findings row: %+v %v", tool, err)
+	}
+	if slices.Contains(tool.Agents, db.ChainAnalystAgentKey) {
+		t.Fatalf("restart re-bound a tool the operator removed: %v", tool.Agents)
 	}
 }

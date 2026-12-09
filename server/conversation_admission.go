@@ -39,6 +39,14 @@ func (s *Server) admitConversationRun(busyKey string) bool {
 	return true
 }
 
+// releaseConversationRun clears the in-flight marker for a request that took
+// admission but never started the turn.
+func (s *Server) releaseConversationRun(busyKey string) {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	delete(s.chatBusy, busyKey)
+}
+
 // beginConversationCleaning claims exclusive cleanup access to one conversation.
 // It fails while a run is active or another cleanup already holds it, so cleanup
 // never deletes output created by a run admitted after the cleanup started.

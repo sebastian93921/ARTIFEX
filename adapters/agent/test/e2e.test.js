@@ -9,6 +9,7 @@ assert.ok(url, "Run through ARTIFEX_ADAPTER_E2E=1 go test ./server -run TestAgen
 
 const keys = JSON.parse(process.env.ARTIFEX_E2E_KEYS || "{}");
 const findingID = process.env.ARTIFEX_E2E_FINDING_ID;
+const foreignFindingID = process.env.ARTIFEX_E2E_FOREIGN_FINDING_ID;
 const foreignTaskID = process.env.ARTIFEX_E2E_FOREIGN_TASK_ID;
 const password = process.env.ARTIFEX_E2E_PASSWORD;
 const mcpURL = `${url}/mcp`;
@@ -119,6 +120,12 @@ test("task ownership is enforced for API keys", async (t) => {
   await assert.rejects(call(client, "get_task", { task_id: foreignTaskID }), /HTTP 404/);
   const listed = await call(client, "list_tasks", { limit: 100 });
   assert.ok(!listed.tasks.some((task) => task.id === foreignTaskID));
+  // The exploration finding surface is owner-scoped too, for list and detail.
+  await assert.rejects(call(client, "list_findings", { task_id: foreignTaskID }), /HTTP 404/);
+  await assert.rejects(call(client, "get_finding", { finding_id: foreignFindingID }), /HTTP 404/);
+  const unfiltered = await call(client, "list_findings", { limit: 100 });
+  assert.ok(!unfiltered.items.some((finding) => finding.id === foreignFindingID));
+  assert.equal((await call(client, "get_finding", { finding_id: findingID })).id, findingID);
 });
 
 test("protocol hardening: GET, malformed JSON and oversized bodies are refused", async () => {

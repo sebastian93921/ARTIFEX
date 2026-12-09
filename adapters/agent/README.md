@@ -18,8 +18,10 @@ call is authenticated with an ARTIFEX API key that belongs to the caller.
 3. Send the key as `Authorization: Bearer artifex_key_…` on every request.
 
 The key is used exactly as issued: `/mcp` forwards the caller's own key to the backend, so ownership,
-scope, expiry and revocation apply to MCP calls exactly as they do to the REST API. The runtime never
-holds an admin JWT or password of its own.
+scope, expiry and revocation apply to MCP calls exactly as they do to the REST API. Task ownership
+also confines the exploration finding routes: `list_findings` and `get_finding` only return findings
+of the key owner's tasks, and a finding whose task was deleted belongs to no owner, so a key cannot
+read it. The runtime never holds an admin JWT or password of its own.
 
 ### Claude Code
 
@@ -107,6 +109,7 @@ dependencies. A source or ZIP install without `adapters/agent/node_modules` keep
 | `ARTIFEX_MCP_URL` | `http://127.0.0.1:8790`; loopback HTTP origin the gateway proxies to |
 | `ARTIFEX_MCP_ADDR` | `127.0.0.1:8790`; loopback host:port the runtime listens on |
 | `ARTIFEX_MCP_PORT` | `8790`; supervisor port for the runtime |
+| `ARTIFEX_MCP_LOCAL_SECRET_FILE` | Set by `start.sh`: per-boot 0600 file whose value the gateway sends and the runtime requires, so a local process cannot call the runtime directly. Unset disables the handshake |
 | `ARTIFEX_URL` | Backend origin the runtime forwards calls to (`http://127.0.0.1:8787` inside `start.sh`) |
 | `ARTIFEX_MCP_BACKEND_URL` | Override for `ARTIFEX_URL` when the console is not on loopback |
 | `ARTIFEX_LANGUAGE` | `en`; supports `en` and `ko` |
@@ -119,7 +122,8 @@ no redirects, no keep-alive, and at most 64 concurrent MCP requests. A tool call
 
 No generic HTTP, shell execution, deletion, approval bypass, provider configuration, key management or
 arbitrary endpoint tool is exposed. Requests stay on the configured origin. Credentials are redacted
-from every error message and never logged.
+from every error message and never logged. The runtime also refuses any request that does not carry
+the gateway's per-boot loopback secret, so a local process cannot drive it with a spoofed scope header.
 
 Failed MCP calls return `isError: true`; failed Pi calls throw for Pi to mark as tool errors. **Writes
 are never automatically retried.** If a write times out, inspect task status before repeating it, because

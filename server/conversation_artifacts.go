@@ -198,11 +198,14 @@ func resolveWorkspaceLinks(root *os.Root, rel string) (string, error) {
 			if target, err = absoluteWorkspaceRel(root, target); err != nil {
 				return "", errWorkspaceEscape
 			}
-		}
-		if !filepath.IsLocal(target) {
+			// The translated target is workspace-root relative, so the link's own
+			// directory no longer applies to it.
+			resolved = resolved[:0]
+		} else if target == "" || filepath.VolumeName(target) != "" || strings.ContainsAny(target, "\\\x00") {
 			return "", errWorkspaceEscape
 		}
-		// A relative target is anchored at the symlink's own directory.
+		// A relative target is anchored at the symlink's own directory; ".."
+		// segments pop resolved parts, so escape is still rejected step by step.
 		pending = append(strings.Split(filepath.ToSlash(target), "/"), pending...)
 	}
 	if len(resolved) == 0 {
@@ -245,17 +248,22 @@ func openWorkspaceFile(root *os.Root, rel string) (*os.File, error) {
 
 // workspaceDisplayName keeps the historical preview classification: a link is
 // served with the resolved target's name, so renaming a link cannot change how
-// its bytes are previewed. A resolution failure falls back to the link name.
-func workspaceDisplayName(root *os.Root, rel string) string {
-	if resolved, err := resolveWorkspaceLinks(root, rel); err == nil && resolved != "." {
-		return path.Base(filepath.ToSlash(resolved))
+// its bytes are previewed. A resolution failure is an error: callers must fail
+// closed instead of classifying the link's own name.
+func workspaceDisplayName(root *os.Root, rel string) (string, error) {
+	resolved, err := resolveWorkspaceLinks(root, rel)
+	if err != nil {
+		return "", err
 	}
-	return path.Base(rel)
+	if resolved == "." {
+		return path.Base(rel), nil
+	}
+	return path.Base(filepath.ToSlash(resolved)), nil
 }
 
 // workspacePath is kept for callers that only need a lexical path after a
-// confined existence check (the preview-ticket minter). Serving code must hold
-// an *os.Root instead.
+// confined existence check (tests and diagnostics). Serving code must hold an
+// *os.Root instead.
 func workspacePath(root, rel string) (string, error) {
 	if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return "", errWorkspaceRootSymlink
@@ -391,7 +399,13 @@ func (s *Server) publishConversationArtifact(ctx context.Context, root, rel, tit
 		return agent.ArtifactRef{}, locale.Errorf("The file is too large to publish (limit %d MB)", maxArtifactBytes>>20)
 	}
 	relSlash := filepath.ToSlash(filepath.Clean(rel))
-	name := path.Base(relSlash)
+	name, err := workspaceDisplayName(ws, relSlash)
+	if err != nil {
+		if errors.Is(err, errWorkspaceEscape) {
+			return agent.ArtifactRef{}, locale.NewError("The path is outside the conversation workspace")
+		}
+		return agent.ArtifactRef{}, locale.NewError("The file does not exist in the workspace")
+	}
 	mimeType := artifactMIME(name)
 	art, err := s.m.pg.UpsertConversationArtifact(convID, relSlash, name, fi.Size(), mimeType, title)
 	if err != nil {
@@ -676,7 +690,11 @@ func (s *Server) serveWorkspaceFile(w http.ResponseWriter, r *http.Request, conv
 		writeErr(w, 400, locale.Text(lang, "The path is outside the conversation workspace"))
 		return
 	}
-	name := workspaceDisplayName(root, clean)
+	name, err := workspaceDisplayName(root, clean)
+	if err != nil {
+		s.writeWorkspaceAccessError(w, err, "File not found", lang)
+		return
+	}
 	mimeType := artifactMIME(name)
 	kind := artifactPreviewKind(name, mimeType)
 	h := w.Header()

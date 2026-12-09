@@ -49,7 +49,14 @@ func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store
 // ChatShotDir is the directory receiving one chat session's browser screenshots.
 // Conversation deletion removes exactly this directory.
 func ChatShotDir(workDir, sessionID string) string {
-	return filepath.Join(workDir, "sessions", sessionID, "browser-shots")
+	return BrowserShotDir(filepath.Join(workDir, "sessions", sessionID))
+}
+
+// BrowserShotDir places a run's browser screenshots inside its own working
+// directory, so a joint thread's participants capture into the shared conversation
+// workspace the UI browses instead of a per-participant directory.
+func BrowserShotDir(workDir string) string {
+	return filepath.Join(workDir, "browser-shots")
 }
 
 // SetNonStreaming wires a resolver deciding whether chat runs use the
@@ -142,19 +149,25 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 			return publish(ctx, root, rel, title)
 		})
 	}
-	ctx = WithBrowserShots(ctx, c.workDir, ChatShotDir(c.workDir, sessionID))
+	ctx = WithBrowserShots(ctx, c.workDir, BrowserShotDir(sessionWorkDir))
 	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
 
 	// Pure assistant: DefaultTools as the base; AugmentTools layers in the key's
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
 	// have no tools-table rows, so they always pass through.
 	base := actool.DefaultTools()
-	if artifactPublisherFrom(ctx) != nil {
+	analysisOnly := AnalysisOnlyFrom(ctx)
+	if analysisOnly {
+		base, _ = analysisOnlyTools(base, DeferredInfo{})
+	} else if artifactPublisherFrom(ctx) != nil {
 		base = append(base, artifactTool())
 	}
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
+	if analysisOnly {
+		tools, def = analysisOnlyTools(tools, def)
+	}
 
 	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir, locale.FromContext(ctx)), def)
 	opts := agentcore.Options{
@@ -165,7 +178,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
-		EnableWebFetch:  true, // Route through capture proxy and trust its CA for re-signed HTTPS certificates.
+		EnableWebFetch:  !analysisOnly, // Route through capture proxy and trust its CA for re-signed HTTPS certificates.
 		WebFetchProxy:   c.proxyAddr,
 		WebFetchCACert:  c.proxyCACert,
 		// Optional web search: ddgs needs no key, brave-free needs BraveKey, tavily needs TavilyKey.

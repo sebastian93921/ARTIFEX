@@ -73,6 +73,7 @@ import {
   MAX_CHAT_PARTICIPANTS,
   draftParticipantIssue,
   scanAgentMentions,
+  stripAgentMentions,
 } from "@/lib/chat-mentions";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -434,6 +435,13 @@ function DraftChat({
   else if (participantIssue === "too_many") participantError = swt("interface.m2902", { p0: MAX_CHAT_PARTICIPANTS });
 
   async function send() {
+    // The server drops agent tokens before it stores the turn, so a mention-only
+    // draft would create an empty conversation. Reject it here, but still send the
+    // original text: the tags are part of the visible transcript.
+    if (!stripAgentMentions(input, agents)) {
+      toast.error(swt("interface.m3005"));
+      return;
+    }
     const msg = input.trim();
     if (!msg || !primaryKey || sending) return;
     if (participantError) {
