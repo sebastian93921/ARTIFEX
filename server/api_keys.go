@@ -131,14 +131,23 @@ func (s *Server) listAPIKeys(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"keys": keys})
 }
 
+// apiKeyTargetID parses the {id} path segment shared by revoke and delete.
+func apiKeyTargetID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, 404, "Key not found")
+		return 0, false
+	}
+	return id, true
+}
+
 func (s *Server) revokeAPIKey(w http.ResponseWriter, r *http.Request) {
 	owner, ok := s.apiKeyManagementOwner(w, r)
 	if !ok {
 		return
 	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeErr(w, 404, "Key not found")
+	id, ok := apiKeyTargetID(w, r)
+	if !ok {
 		return
 	}
 	found, err := s.m.pg.RevokeAPIKey(r.Context(), id, owner)
@@ -151,6 +160,29 @@ func (s *Server) revokeAPIKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"revoked": true})
+}
+
+// deleteAPIKey permanently removes a key, active or already revoked. The row
+// disappears from list responses and authentication rejects it immediately.
+func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.apiKeyManagementOwner(w, r)
+	if !ok {
+		return
+	}
+	id, ok := apiKeyTargetID(w, r)
+	if !ok {
+		return
+	}
+	deleted, err := s.m.pg.DeleteAPIKey(r.Context(), id, owner)
+	if err != nil {
+		writeErr(w, 503, "Key storage unavailable")
+		return
+	}
+	if !deleted {
+		writeErr(w, 404, "Key not found")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"deleted": true})
 }
 
 func (s *Server) authenticateKeyRequest(w http.ResponseWriter, r *http.Request, h http.Handler, raw string) {

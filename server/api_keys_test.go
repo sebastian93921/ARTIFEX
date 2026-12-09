@@ -416,3 +416,109 @@ func TestAPIKeyFindingOwnershipIsolation(t *testing.T) {
 		t.Fatalf("owned context_task: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// TestAPIKeyDeleteLifecycle covers the permanent delete route: the row and its
+// credential disappear at once, already-revoked keys stay deletable, and only
+// the administrator JWT may call it.
+func TestAPIKeyDeleteLifecycle(t *testing.T) {
+	s := keyTestServer(t)
+	h := s.Handler()
+	jwtToken, _ := signJWT(s.jwtKey)
+	create := func(name string) (int64, string) {
+		t.Helper()
+		w := keyRequest(t, h, "POST", "/api/api-keys", jwtToken, `{"name":"`+name+`","scopes":["tasks:read"]}`)
+		if w.Code != 201 {
+			t.Fatalf("create %s: %d %s", name, w.Code, w.Body.String())
+		}
+		var result struct {
+			ID  int64  `json:"id"`
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.ID == 0 || result.Key == "" {
+			t.Fatalf("create %s: %v %s", name, err, w.Body.String())
+		}
+		return result.ID, result.Key
+	}
+	listed := func(name string) bool {
+		t.Helper()
+		w := keyRequest(t, h, "GET", "/api/api-keys", jwtToken, "")
+		if w.Code != 200 {
+			t.Fatalf("list: %d %s", w.Code, w.Body.String())
+		}
+		var result struct {
+			Keys []struct{ Name string }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range result.Keys {
+			if k.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	deletePath := func(id int64) string { return "/api/api-keys/" + strconv.FormatInt(id, 10) + "/permanent" }
+
+	// An active key stops authenticating the moment it is deleted.
+	activeID, activeKey := create("delete-active")
+	if w := keyRequest(t, h, "GET", "/api/tasks", activeKey, ""); w.Code != 200 {
+		t.Fatalf("new key unusable: %d %s", w.Code, w.Body.String())
+	}
+	if w := keyRequest(t, h, "DELETE", deletePath(activeID), jwtToken, ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"deleted":true`) {
+		t.Fatalf("delete active: %d %s", w.Code, w.Body.String())
+	}
+	if w := keyRequest(t, h, "GET", "/api/tasks", activeKey, ""); w.Code != 401 {
+		t.Fatalf("deleted key still authenticates: %d %s", w.Code, w.Body.String())
+	}
+	if listed("delete-active") {
+		t.Fatal("deleted key still listed")
+	}
+
+	// Revocation keeps the audit row; permanent delete then removes it.
+	revokedID, revokedKey := create("delete-revoked")
+	if w := keyRequest(t, h, "DELETE", "/api/api-keys/"+strconv.FormatInt(revokedID, 10), jwtToken, ""); w.Code != 200 {
+		t.Fatalf("revoke: %d %s", w.Code, w.Body.String())
+	}
+	if !listed("delete-revoked") {
+		t.Fatal("revoked key missing from audit list")
+	}
+	if w := keyRequest(t, h, "DELETE", deletePath(revokedID), jwtToken, ""); w.Code != 200 {
+		t.Fatalf("delete revoked: %d %s", w.Code, w.Body.String())
+	}
+	if listed("delete-revoked") {
+		t.Fatal("revoked key still listed after delete")
+	}
+	if w := keyRequest(t, h, "GET", "/api/tasks", revokedKey, ""); w.Code != 401 {
+		t.Fatalf("deleted revoked key still authenticates: %d %s", w.Code, w.Body.String())
+	}
+
+	// Missing and malformed IDs report 404.
+	for _, p := range []string{deletePath(activeID), deletePath(revokedID), "/api/api-keys/abc/permanent", "/api/api-keys/0/permanent", "/api/api-keys/999999/permanent"} {
+		if w := keyRequest(t, h, "DELETE", p, jwtToken, ""); w.Code != 404 {
+			t.Fatalf("missing %s: %d %s", p, w.Code, w.Body.String())
+		}
+	}
+
+	// Management authorization: keys cannot delete keys, anonymously is 401.
+	guardID, guardKey := create("delete-guard")
+	if w := keyRequest(t, h, "DELETE", deletePath(guardID), guardKey, ""); w.Code != 403 {
+		t.Fatalf("key deleted keys: %d %s", w.Code, w.Body.String())
+	}
+	r := httptest.NewRequest("DELETE", deletePath(guardID), nil)
+	r.Header.Set("X-API-Key", guardKey)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("X-API-Key deleted keys: %d %s", w.Code, w.Body.String())
+	}
+	if w = keyRequest(t, h, "DELETE", deletePath(guardID), "", ""); w.Code != 401 {
+		t.Fatalf("anonymous delete: %d %s", w.Code, w.Body.String())
+	}
+	if !listed("delete-guard") {
+		t.Fatal("guarded key disappeared without authorization")
+	}
+	if w = keyRequest(t, h, "GET", "/api/tasks", guardKey, ""); w.Code != 200 {
+		t.Fatalf("guard key no longer authenticates: %d %s", w.Code, w.Body.String())
+	}
+}
