@@ -741,6 +741,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/api-keys", s.createAPIKey)
 	mux.HandleFunc("GET /api/api-keys", s.listAPIKeys)
 	mux.HandleFunc("DELETE /api/api-keys/{id}", s.revokeAPIKey)
+	mux.HandleFunc("DELETE /api/api-keys/{id}/permanent", s.deleteAPIKey)
 	mux.HandleFunc("GET /api/tasks/{id}/status", s.taskStatusAPI)
 	mux.HandleFunc("GET /api/tasks/{id}/findings", s.integrationFindings)
 	mux.HandleFunc("GET /api/tasks/{id}/findings/{fid}", s.integrationFinding)

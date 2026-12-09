@@ -109,6 +109,7 @@ function mount(apiOverrides = {}) {
     },
     byId: (id) => nodes().find((n) => n.props?.id === id),
     byType: (type) => nodes().find((n) => n.type === type),
+    allByType: (type) => nodes().filter((n) => n.type === type),
     button: (text) => nodes().find((n) => n.type === "Button" && n.props.children === text),
     text: () => JSON.stringify(tree),
   };
@@ -165,8 +166,12 @@ test("API helpers use JWT-authenticated management routes and metadata-only list
   assert.equal((await api.revokeAPIKey(7)).revoked, true);
   assert.equal(requests[2].url, "/api/api-keys/7");
   assert.equal(requests[2].init.method, "DELETE");
+  payload = { deleted: true };
+  assert.equal((await api.deleteAPIKey(7)).deleted, true);
+  assert.equal(requests[3].url, "/api/api-keys/7/permanent");
+  assert.equal(requests[3].init.method, "DELETE");
   assert.ok(requests.every((r) => r.init.headers.Authorization === "Bearer test-only-owner-jwt"));
-  assert.deepEqual(storage, ["artifex_token", "artifex_token", "artifex_token"]);
+  assert.deepEqual(storage, ["artifex_token", "artifex_token", "artifex_token", "artifex_token"]);
 });
 
 const metadata = {
@@ -200,6 +205,8 @@ test("creation sends read-only by default, shows/copies once, and dismiss clears
   assert.equal(ui.byId("api-key-secret").props.value, secret);
   assert.match(ui.text(), /shown only once/);
   assert.equal(ui.button(en.apiKeyCreate).props.disabled, true);
+  // The one-time secret panel blocks list actions until it is dismissed.
+  assert.equal(ui.button(en.apiKeyDelete).props.disabled, true);
   let copied;
   ui.clipboard.writeText = async (text) => {
     copied = text;
@@ -377,6 +384,83 @@ test("revoke requires confirmation, cancel sends nothing, failed revoke stays op
   assert.equal(ui.byType("AlertDialog").props.open, false);
   assert.equal(reads, 2);
   assert.equal(ui.button(en.apiKeyRevoke).props.disabled, true);
+});
+
+test("permanent delete needs confirmation, shows pending, and refreshes the list", async () => {
+  let reads = 0,
+    resolve,
+    deletes = 0;
+  const revoked = { ...metadata, id: 9, name: "old", revoked_at: "2030-01-01T00:00:00Z" };
+  const ui = mount({
+    apiKeys: async () => {
+      reads++;
+      return deletes ? [revoked] : [metadata, revoked];
+    },
+    deleteAPIKey: (id) => {
+      deletes++;
+      assert.equal(id, 7);
+      return new Promise((r) => {
+        resolve = r;
+      });
+    },
+  });
+  await ui.flush();
+  const dialogs = () => ui.allByType("AlertDialog");
+  const footer = () => ui.allByType("AlertDialogFooter")[1];
+  const rowDeletes = () => ui.allByType("Button").filter((n) => n.props.size === "sm" && n.props.children === en.apiKeyDelete);
+  // Active and revoked rows both offer Delete; only the active row offers Revoke.
+  assert.equal(rowDeletes().length, 2);
+  assert.equal(rowDeletes().every((n) => n.props.disabled === false), true);
+  assert.equal(ui.allByType("Button").filter((n) => n.props.children === en.apiKeyRevoke)[1].props.disabled, true);
+  assert.equal(dialogs()[1].props.open, false);
+  rowDeletes()[0].props.onClick();
+  ui.render();
+  assert.equal(dialogs()[1].props.open, true);
+  assert.match(ui.text(), /cannot be undone/);
+  footer().props.children[0].props.onClick();
+  ui.render();
+  assert.equal(dialogs()[1].props.open, false);
+  assert.equal(deletes, 0);
+  rowDeletes()[0].props.onClick();
+  ui.render();
+  const flight = footer().props.children[1].props.onClick();
+  ui.render();
+  assert.equal(footer().props.children[1].props.children, en.apiKeyDeleting);
+  assert.equal(rowDeletes()[0].props.disabled, true);
+  resolve({ deleted: true });
+  await flight;
+  ui.render();
+  assert.equal(dialogs()[1].props.open, false);
+  assert.equal(reads, 2);
+  assert.equal(rowDeletes().length, 1);
+  assert.equal(ui.text().includes("automation"), false);
+});
+
+test("failed permanent delete keeps the dialog open and hides backend diagnostics", async () => {
+  let fail = true,
+    calls = 0;
+  const ui = mount({
+    apiKeys: async () => [metadata],
+    deleteAPIKey: async () => {
+      calls++;
+      if (fail) throw Error(secret);
+      return { deleted: true };
+    },
+  });
+  await ui.flush();
+  ui.allByType("Button").filter((n) => n.props.size === "sm" && n.props.children === en.apiKeyDelete)[0].props.onClick();
+  ui.render();
+  const footer = ui.allByType("AlertDialogFooter")[1];
+  await footer.props.children[1].props.onClick();
+  ui.render();
+  assert.equal(ui.allByType("AlertDialog")[1].props.open, true);
+  assert.match(ui.text(), /Could not confirm deletion/);
+  assert.equal(ui.text().includes(secret), false);
+  fail = false;
+  await footer.props.children[1].props.onClick();
+  ui.render();
+  assert.equal(ui.allByType("AlertDialog")[1].props.open, false);
+  assert.equal(calls, 2);
 });
 
 test("MCP scopes are opt-in and mcp:write implies mcp:read", async () => {

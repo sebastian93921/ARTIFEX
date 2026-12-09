@@ -38,6 +38,7 @@ export function APIKeySettings() {
   const [copying, setCopying] = React.useState(false);
   const [copyError, setCopyError] = React.useState(false);
   const [revokeTarget, setRevokeTarget] = React.useState<APIKeyMetadata | null>(null);
+  const [deleteTarget, setDeleteTarget] = React.useState<APIKeyMetadata | null>(null);
   const inFlight = React.useRef(false);
   const mounted = React.useRef(false);
 
@@ -62,7 +63,7 @@ export function APIKeySettings() {
     };
   }, [loadKeys]);
 
-  const disabled = loading || busy || !!secret || !!revokeTarget;
+  const disabled = loading || busy || !!secret || !!revokeTarget || !!deleteTarget;
   // mcp:write never stands alone: a write-only key would discover nothing but
   // the writes it is already allowed to perform.
   const scopes = [
@@ -132,6 +133,25 @@ export function APIKeySettings() {
       await loadKeys();
     } catch {
       if (mounted.current) setError(t("settings.apiKeyRevokeError"));
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  async function deleteKey() {
+    if (!deleteTarget || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.deleteAPIKey(deleteTarget.id);
+      if (!result.deleted) throw new Error("Deletion not confirmed");
+      if (!mounted.current) return;
+      setDeleteTarget(null);
+      await loadKeys();
+    } catch {
+      if (mounted.current) setError(t("settings.apiKeyDeleteError"));
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(false);
@@ -268,7 +288,7 @@ export function APIKeySettings() {
               {t("settings.apiKeyExpiryHelp")}
             </p>
           </div>
-          {error && !revokeTarget && (
+          {error && !revokeTarget && !deleteTarget && (
             <p role="alert" className="text-destructive text-sm">
               {error}
             </p>
@@ -370,18 +390,32 @@ export function APIKeySettings() {
                         </>
                       )}
                     </dl>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={disabled || !!key.revoked_at}
-                      onClick={() => {
-                        setError("");
-                        setRevokeTarget(key);
-                      }}
-                    >
-                      {t("settings.apiKeyRevoke")}
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={disabled || !!key.revoked_at}
+                        onClick={() => {
+                          setError("");
+                          setRevokeTarget(key);
+                        }}
+                      >
+                        {t("settings.apiKeyRevoke")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={disabled}
+                        onClick={() => {
+                          setError("");
+                          setDeleteTarget(key);
+                        }}
+                      >
+                        {t("settings.apiKeyDelete")}
+                      </Button>
+                    </div>
                   </li>
                 );
               })}
@@ -427,6 +461,48 @@ export function APIKeySettings() {
             </Button>
             <Button type="button" variant="destructive" disabled={busy} onClick={revokeKey}>
               {busy ? t("settings.apiKeyRevoking") : t("settings.apiKeyRevoke")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => {
+          if (!open && !busy) {
+            setDeleteTarget(null);
+            setError("");
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("settings.apiKeyDeleteTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("settings.apiKeyDeleteConfirm", {
+                name: deleteTarget?.name || t("settings.apiKeyUnnamed"),
+                id: deleteTarget?.id ?? "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {error && (
+            <p role="alert" className="text-destructive text-sm">
+              {error}
+            </p>
+          )}
+          <AlertDialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                setDeleteTarget(null);
+                setError("");
+              }}
+            >
+              {t("settings.apiKeyCancel")}
+            </Button>
+            <Button type="button" variant="destructive" disabled={busy} onClick={deleteKey}>
+              {busy ? t("settings.apiKeyDeleting") : t("settings.apiKeyDelete")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

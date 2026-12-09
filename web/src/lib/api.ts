@@ -256,6 +256,7 @@ export const api = {
   apiKeys: () => http<{ keys: APIKeyMetadata[] | null }>("/api-keys", { cache: "no-store" }).then((r) => arr(r.keys)),
   createAPIKey: (input: CreateAPIKeyInput) => post<CreatedAPIKey>("/api-keys", input),
   revokeAPIKey: (id: number) => del<{ revoked: boolean }>(`/api-keys/${id}`),
+  deleteAPIKey: (id: number) => del<{ deleted: boolean }>(`/api-keys/${id}/permanent`),
   // Backend application version injected via release ldflags, defaulting to dev.
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
 

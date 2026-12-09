@@ -28,12 +28,18 @@ denials return 403, and unowned/missing task IDs return 404.
   (`id`, `owner`, `name`, `scopes`, `created_at`, `expires_at?`) plus one-time `key`.
 - `GET /api/api-keys`: returns `{keys:[...]}`, including revoked keys.
 - `DELETE /api/api-keys/{id}`: idempotently revokes an owned key; returns
-  `{revoked:true}` (404 if absent/not owned).
+  `{revoked:true}` (404 if absent/not owned). The revoked row stays listed and
+  readable as audit history.
+- `DELETE /api/api-keys/{id}/permanent`: permanently deletes an owned key,
+  active or already revoked. The credential stops authenticating immediately
+  and the row disappears from list responses; returns `{deleted:true}` (404 if
+  absent/not owned). No revocation record is kept — use revoke when the history
+  matters.
 
 Scopes must be a nonempty, duplicate-free list containing only `tasks:read` and/or
 `tasks:write`. Optional `expires_at` is a future RFC3339 timestamp. Unknown fields,
 including `owner`, are rejected. Management requires an unexpired HS256 JWT with
-subject `ARTIFEX`; API keys cannot list, mint, or revoke keys.
+subject `ARTIFEX`; API keys cannot list, mint, revoke, or delete keys.
 
 ```sh
 BASE=http://127.0.0.1:8787
@@ -44,6 +50,8 @@ curl -sS "$BASE/api/api-keys" \
 
 curl -sS "$BASE/api/api-keys" -H "Authorization: Bearer $JWT_TOKEN"
 curl -sS -X DELETE "$BASE/api/api-keys/$KEY_ID" \
+  -H "Authorization: Bearer $JWT_TOKEN"
+curl -sS -X DELETE "$BASE/api/api-keys/$KEY_ID/permanent" \
   -H "Authorization: Bearer $JWT_TOKEN"
 ```
 
