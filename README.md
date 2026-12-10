@@ -726,9 +726,8 @@ own.
 - **Asset sync**: [ScopeSentry](https://github.com/Autumn-27/ScopeSentry).
 - **Approval-detail UI**: [AegisHook](https://github.com/RuoJi6/AegisHook).
 - **Reference**: [Cairn](https://github.com/oritera/Cairn).
-- **Upstream community**: the ARTEX authors run the WeChat public account **SecSentry**
-  (`screenshots/wx.png` is their QR code, kept as an upstream asset). This is the upstream project's
-  channel, not an ARTIFEX channel.
+- **Upstream community**: the ARTEX authors run the WeChat public account **SecSentry**.
+  This is the upstream project's channel, not an ARTIFEX channel.
 
 ---
 

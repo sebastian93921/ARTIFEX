@@ -468,7 +468,7 @@ flowchart TB
 - **資產同步**：[ScopeSentry](https://github.com/Autumn-27/ScopeSentry)。
 - **審批詳情 UI**：[AegisHook](https://github.com/RuoJi6/AegisHook)。
 - **參考**：[Cairn](https://github.com/oritera/Cairn)。
-- **上游社區**：ARTEX 作者運營微信公眾號 **SecSentry**（`screenshots/wx.png` 是其二維碼，作為上游資產保留）。這是上游項目的渠道，並非 ARTIFEX 的渠道。
+- **上游社區**：ARTEX 作者運營微信公眾號 **SecSentry**。這是上游項目的渠道，並非 ARTIFEX 的渠道。
 
 ---
 
