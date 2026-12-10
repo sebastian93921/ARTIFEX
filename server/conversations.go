@@ -612,6 +612,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		s.chatMu.Lock()
 		delete(s.chatBusy, busyKey)
 		delete(s.chatCancel, busyKey)
+		delete(s.chatSteer, busyKey)
 		s.chatMu.Unlock()
 	}()
 	// Only the first turn executes a historical retest. Follow-up conversation
@@ -723,6 +724,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		return
 	}
 	pg := s.m.pg
+	ctx = agent.WithChatSteeringDrain(ctx, func() (string, bool) { return s.drainConversationSteering(busyKey) })
 	maxTurns := s.agentMaxTurns(agentKey)
 	maxDuration := time.Duration(s.agentRunSeconds(agentKey)) * time.Second
 	webSearch := false

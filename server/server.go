@@ -84,6 +84,7 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	chatSteer  map[string][]string
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent policy: serial means limit 1 (+ optional
@@ -930,6 +931,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
 	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
+	mux.HandleFunc("POST /api/conversations/{id}/steer", s.pgSteerConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/retests", s.listConversationRetests)
 	mux.HandleFunc("POST /api/conversations/{id}/retests/stop", s.stopConversationRetests)
 	mux.HandleFunc("GET /api/conversations/{id}/chain-analysis", s.getConversationChainAnalysis)

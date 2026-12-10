@@ -7,14 +7,15 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/sebastianmkk/artifex/db"
-	"github.com/sebastianmkk/artifex/guard"
-	"github.com/sebastianmkk/artifex/intercept"
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/guard"
+	"github.com/sebastianmkk/artifex/intercept"
 )
 
 // ChatAgent is the generic, task-independent conversational runner behind the chat
@@ -23,6 +24,52 @@ import (
 // a PURE ASSISTANT — base tools are the SDK DefaultTools (Bash/Read/Write/Edit/
 // LS/Glob/Grep) plus whatever skills/MCP the key is made visible; NO pentest
 // graph/task context is injected (that stays exclusive to MainAgent).
+type chatSteeringDrainKey struct{}
+
+func WithChatSteeringDrain(ctx context.Context, drain func() (string, bool)) context.Context {
+	return context.WithValue(ctx, chatSteeringDrainKey{}, drain)
+}
+
+func chatSteeringDrainFrom(ctx context.Context) func() (string, bool) {
+	drain, _ := ctx.Value(chatSteeringDrainKey{}).(func() (string, bool))
+	return drain
+}
+
+type chatSteeringHooks struct {
+	inner harness.HookRunner
+	drain func() (string, bool)
+}
+
+func chatSteeringText(msg string) string {
+	return "[Live user steering]\n" + msg + "\nAdjust your next action using this new guidance. Do not restart or repeat completed work."
+}
+
+func (h chatSteeringHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
+	if msg, ok := h.drain(); ok {
+		return true, chatSteeringText(msg) + "\nThe interrupted tool call was not executed.", nil
+	}
+	if h.inner != nil {
+		return h.inner.PreToolUse(ctx, name, input)
+	}
+	return false, "", nil
+}
+
+func (h chatSteeringHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	if h.inner != nil {
+		h.inner.PostToolUse(ctx, name, input, result, isErr)
+	}
+}
+
+func (h chatSteeringHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []string, string) {
+	if msg, ok := h.drain(); ok {
+		return false, []string{chatSteeringText(msg)}, ""
+	}
+	if h.inner != nil {
+		return h.inner.Stop(ctx, messages)
+	}
+	return false, nil, ""
+}
+
 type ChatAgent struct {
 	prov           llm.Provider
 	model          string
@@ -208,6 +255,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	}
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()
+	}
+	if drain := chatSteeringDrainFrom(ctx); drain != nil {
+		opts.Hooks = chatSteeringHooks{inner: opts.Hooks, drain: drain}
 	}
 	if c.tx != nil { // persist raw human↔AI conversation; one accumulating file per thread
 		opts.Transcript = c.tx

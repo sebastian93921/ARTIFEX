@@ -77,6 +77,7 @@ import {
 } from "@/lib/chat-mentions";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { findingChatPrompt } from "@/lib/finding-chat";
+import { shouldSteerOnSubmit } from "@/lib/chat-steering";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
@@ -178,6 +179,8 @@ function Composer({
   leftSlot,
   running,
   onStop,
+  onSteer,
+  steerDisabled,
   stopDisabled,
   attachments,
   onPickFiles,
@@ -194,6 +197,8 @@ function Composer({
   leftSlot?: React.ReactNode;
   running?: boolean;
   onStop?: () => void;
+  onSteer?: () => void;
+  steerDisabled?: boolean;
   stopDisabled?: boolean;
   // File upload mode: show the attachment button and preview chips only when onPickFiles is supplied.
   attachments?: ChatAttachment[];
@@ -213,6 +218,10 @@ function Composer({
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (!shouldSubmitOnKey(e, sendMode)) return;
     e.preventDefault();
+    if (shouldSteerOnSubmit(!!running, value) && onSteer) {
+      onSteer();
+      return;
+    }
     onSend();
   }
   return (
@@ -283,6 +292,11 @@ function Composer({
         {running && allowBtw && isBtwCommand(value) && (
           <Button size="icon" onClick={onSend} aria-label={swt("interface.m0071")} title={swt("interface.m0071")}>
             <ArrowUpIcon />
+          </Button>
+        )}
+        {running && onSteer && shouldSteerOnSubmit(true, value) && (
+          <Button size="sm" variant="outline" onClick={onSteer} disabled={steerDisabled} title={swt("interface.m3008")}>
+            {swt("interface.m3007")}
           </Button>
         )}
         {running ? (
@@ -576,6 +590,7 @@ function ChatView({
   const [input, setInput] = React.useState(initial?.input ?? "");
   const [sending, setSending] = React.useState(false);
   const [stopping, setStopping] = React.useState(false);
+  const [steering, setSteering] = React.useState(false);
   // Uploaded attachments live in sessions/conv-<id>/uploads/ and accompany the next message.
   const [attachments, setAttachments] = React.useState<ChatAttachment[]>(initial?.attachments ?? []);
   const [uploading, setUploading] = React.useState(false);
@@ -828,6 +843,21 @@ function ChatView({
     }
   }
 
+  async function steer() {
+    const msg = input.trim();
+    if (!msg || steering || !running) return;
+    setSteering(true);
+    setInput("");
+    try {
+      await api.steerConversation(conv.id, msg);
+    } catch (e) {
+      toast.error(swt("interface.m0078") + (e as Error).message);
+      setInput(msg);
+    } finally {
+      setSteering(false);
+    }
+  }
+
   // stop aborts the in-flight run for this conversation. running flips to false on
   // the next 1s poll once the backend unwinds the agent; the trigger queue is not
   // affected — the agent's next queued fire still starts.
@@ -941,6 +971,8 @@ function ChatView({
         placeholder={running ? swt("interface.m0090") : swt("interface.m0084")}
         running={running}
         onStop={stop}
+        onSteer={steer}
+        steerDisabled={steering}
         stopDisabled={stopping}
         attachments={attachments}
         onPickFiles={pickFiles}

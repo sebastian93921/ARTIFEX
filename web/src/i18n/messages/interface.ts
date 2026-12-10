@@ -89,7 +89,7 @@ export const en = {
   "m0087": "Agent loop iterations (model calls)",
   "m0088": "turns",
   "m0089": "Scroll up to load earlier messages…",
-  "m0090": "Agent is responding. Use /btw to ask a side question…",
+  "m0090": "Steer the active response, or use /btw for a side question…",
   "m0091": "Select conversation “{p0}”",
   "m0092": "New conversation",
   "m0093": "Double-click to rename",
@@ -3002,6 +3002,8 @@ export const en = {
   "m3004": "Authenticated administrative access",
   "m3005": "Enter a message, not just an agent mention",
   "m3006": "Chat",
+  "m3007": "Steer",
+  "m3008": "Send guidance to the active response without stopping it",
 };
 
 // Traditional Chinese catalog. Same keys as en; missing keys fall back to en at flatten time.
@@ -3095,7 +3097,7 @@ export const zh: Record<keyof typeof en, string> = {
   "m0087": "Agent 迴圈迭代次數（模型呼叫次數）",
   "m0088": "輪",
   "m0089": "向上捲動以載入較早的訊息…",
-  "m0090": "Agent 正在回應。使用 /btw 提出側邊提問…",
+  "m0090": "可調整目前回應方向，或使用 /btw 提出側邊提問…",
   "m0091": "選擇對話「{p0}」",
   "m0092": "新對話",
   "m0093": "按兩下以重新命名",
@@ -6008,4 +6010,6 @@ export const zh: Record<keyof typeof en, string> = {
   "m3004": "已驗證的管理權限存取",
   "m3005": "請輸入訊息，不能只提及 Agent",
   "m3006": "聊天",
+  "m3007": "調整方向",
+  "m3008": "在不停止目前回應的情況下送出指引",
 };
