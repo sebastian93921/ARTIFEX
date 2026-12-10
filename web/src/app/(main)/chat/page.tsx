@@ -76,6 +76,7 @@ import {
   stripAgentMentions,
 } from "@/lib/chat-mentions";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
+import { findingChatPrompt } from "@/lib/finding-chat";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
@@ -418,6 +419,12 @@ function DraftChat({
   React.useEffect(() => {
     if (!agentKey && agents.some((a) => a.key === "auto")) setAgentKey("auto");
   }, [agentKey, agents]);
+  // A finding's Chat action only pre-fills the draft; nothing runs until Send.
+  React.useEffect(() => {
+    const findingId = new URLSearchParams(window.location.search).get("finding");
+    const prompt = findingChatPrompt(findingId ?? "");
+    if (prompt) setInput(prompt);
+  }, []);
 
   const agent = agents.find((a) => a.key === agentKey);
   // Mentioned agents turn the draft into a joint conversation; the first mention

@@ -3001,6 +3001,7 @@ export const en = {
   "m3003": "Reaching the internal service from the entry point is not yet confirmed.",
   "m3004": "Authenticated administrative access",
   "m3005": "Enter a message, not just an agent mention",
+  "m3006": "Chat",
 };
 
 // Traditional Chinese catalog. Same keys as en; missing keys fall back to en at flatten time.
@@ -6006,4 +6007,5 @@ export const zh: Record<keyof typeof en, string> = {
   "m3003": "從入口觸及內部服務尚未獲得證實。",
   "m3004": "已驗證的管理權限存取",
   "m3005": "請輸入訊息，不能只提及 Agent",
+  "m3006": "聊天",
 };

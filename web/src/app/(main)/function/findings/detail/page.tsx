@@ -8,7 +8,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon, WaypointsIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon, MessageSquareIcon, ShieldAlertIcon, WaypointsIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { ChainAnalysesPanel } from "@/components/chain-analyses-panel";
@@ -176,8 +176,14 @@ function FindingDetailInner() {
             {/* Left column. */}
             <div className="flex flex-col gap-4 lg:col-span-2">
               <Card>
-                <CardHeader>
+                <CardHeader className="flex-row items-center justify-between">
                   <CardTitle className="text-sm">{swt("interface.m0360")}</CardTitle>
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/chat?finding=${encodeURIComponent(id)}`}>
+                      <MessageSquareIcon data-icon="inline-start" />
+                      {swt("interface.m3006")}
+                    </Link>
+                  </Button>
                 </CardHeader>
                 <CardContent>
                   <p className="text-sm leading-relaxed whitespace-pre-wrap">{finding.summary || swt("interface.m0361")}</p>
