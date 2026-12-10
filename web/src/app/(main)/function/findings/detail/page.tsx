@@ -74,6 +74,7 @@ function FindingDetailInner() {
   const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = React.useState("overview");
   const [chainOpen, setChainOpen] = React.useState(false);
+  const chatHref = findingChatHref(finding);
 
   const load = React.useCallback(() => {
     if (!id) {
@@ -179,9 +180,9 @@ function FindingDetailInner() {
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between">
                   <CardTitle className="text-sm">{swt("interface.m0360")}</CardTitle>
-                    {findingChatHref(finding) ? (
+                    {chatHref ? (
                       <Button asChild size="sm" variant="outline">
-                        <Link href={findingChatHref(finding)}>
+                        <Link href={chatHref}>
                           <MessageSquareIcon data-icon="inline-start" />
                           {swt("interface.m3006")}
                         </Link>

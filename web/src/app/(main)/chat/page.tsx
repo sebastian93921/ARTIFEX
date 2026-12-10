@@ -76,7 +76,7 @@ import {
   stripAgentMentions,
 } from "@/lib/chat-mentions";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
-import { findingChatPrompt } from "@/lib/finding-chat";
+import { findingChatPrompt, retranslateFindingDraft } from "@/lib/finding-chat";
 import { consumeFindingParam, withoutChatParams } from "@/lib/chat-url";
 import { restoreSteeringDraft, shouldSteerOnSubmit } from "@/lib/chat-steering";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -437,6 +437,7 @@ function DraftChat({
   // A finding's Chat action only pre-fills the draft; nothing runs until Send.
   // The parameter is consumed once and removed from the URL, so selecting or
   // starting another conversation never re-prefills it.
+  const findingPrefill = React.useRef<{ id: string; text: string } | null>(null);
   React.useEffect(() => {
     const url = new URL(window.location.href);
     const consumed = consumeFindingParam(url.search);
@@ -447,7 +448,21 @@ function DraftChat({
     }
     if (!consumed.findingId) return;
     const prompt = findingChatPrompt(consumed.findingId, (params) => swt("interface.m3009", params));
-    if (prompt) setInput(prompt);
+    if (prompt) {
+      findingPrefill.current = { id: consumed.findingId, text: prompt };
+      setInput(prompt);
+    }
+  }, [swt]);
+  // A hard load (or a new tab) runs this before LocaleProvider switches to the
+  // saved locale, so the first prefill can be English. Re-translate it once the
+  // locale lands — unless the user has already edited the draft.
+  React.useEffect(() => {
+    const prefill = findingPrefill.current;
+    if (!prefill) return;
+    const prompt = findingChatPrompt(prefill.id, (params) => swt("interface.m3009", params));
+    if (!prompt) return;
+    setInput((current) => retranslateFindingDraft(current, prefill.text, prompt));
+    prefill.text = prompt;
   }, [swt]);
 
   const agent = agents.find((a) => a.key === agentKey);

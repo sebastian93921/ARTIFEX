@@ -22,7 +22,15 @@ type conversationSteeringItem struct {
 	id   int64
 	text string
 	seen map[string]bool
+	// ready is false between acceptance and its transcript row being persisted:
+	// tool hooks must never see guidance whose "Steering:" row is not yet ordered
+	// in the transcript.
+	ready bool
 }
+
+// maxConversationSteeringHistory bounds the per-turn retention that lets a failed
+// participant call be re-queued instead of silently losing its guidance.
+const maxConversationSteeringHistory = 4 * maxConversationSteeringQueue
 
 // conversationSteeringRun is one turn's steering state. armed is true only while
 // a real agent run is steerable (the initiating user turn is persisted and the
@@ -35,6 +43,7 @@ type conversationSteeringItem struct {
 // accepted item counts as pending.
 type conversationSteeringRun struct {
 	items        []*conversationSteeringItem
+	history      []*conversationSteeringItem // bounded; survives pruning
 	nextID       int64
 	armed        bool
 	closed       bool
@@ -43,7 +52,7 @@ type conversationSteeringRun struct {
 
 // delivered reports whether every participant has already received the item.
 func (r *conversationSteeringRun) delivered(item *conversationSteeringItem) bool {
-	if len(r.participants) == 0 {
+	if !item.ready || len(r.participants) == 0 {
 		return false
 	}
 	for _, participant := range r.participants {
@@ -84,7 +93,7 @@ func (r *conversationSteeringRun) pruneLocked() {
 func (r *conversationSteeringRun) takeBatch(participant string) []string {
 	var batch []string
 	for _, item := range r.items {
-		if item.seen[participant] {
+		if !item.ready || item.seen[participant] {
 			continue
 		}
 		item.seen[participant] = true
@@ -111,19 +120,104 @@ func (s *Server) armConversationSteering(busyKey string) bool {
 	return true
 }
 
-func (s *Server) queueConversationSteering(busyKey, msg string) (int, error) {
+func (s *Server) queueConversationSteering(busyKey, msg string) (int, int64, error) {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	run := s.chatSteer[busyKey]
 	if run == nil || !run.armed || run.closed {
-		return 0, locale.Errorf("This conversation is not running")
+		return 0, 0, locale.Errorf("This conversation is not running")
 	}
 	if run.pendingLocked() >= maxConversationSteeringQueue {
-		return 0, locale.Errorf("Too many steering messages are already queued")
+		return 0, 0, locale.Errorf("Too many steering messages are already queued")
 	}
 	run.nextID++
-	run.items = append(run.items, &conversationSteeringItem{id: run.nextID, text: msg, seen: map[string]bool{}})
-	return run.pendingLocked(), nil
+	item := &conversationSteeringItem{id: run.nextID, text: msg, seen: map[string]bool{}}
+	run.items = append(run.items, item)
+	run.history = append(run.history, item)
+	if len(run.history) > maxConversationSteeringHistory {
+		run.history = run.history[len(run.history)-maxConversationSteeringHistory:]
+	}
+	return run.pendingLocked(), item.id, nil
+}
+
+// readyConversationSteering publishes an accepted item to the tool hooks once its
+// transcript row is persisted. Until then the item is queued but invisible.
+func (s *Server) readyConversationSteering(busyKey string, id int64) {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	run := s.chatSteer[busyKey]
+	if run == nil {
+		return
+	}
+	for _, item := range run.items {
+		if item.id == id {
+			item.ready = true
+			return
+		}
+	}
+}
+
+// dropConversationSteering removes an accepted item whose transcript row could
+// not be written, so a client error never leaves phantom guidance behind.
+func (s *Server) dropConversationSteering(busyKey string, id int64) {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	run := s.chatSteer[busyKey]
+	if run == nil {
+		return
+	}
+	for i, item := range run.items {
+		if item.id == id {
+			run.items = append(run.items[:i], run.items[i+1:]...)
+			break
+		}
+	}
+	for i, item := range run.history {
+		if item.id == id {
+			run.history = append(run.history[:i], run.history[i+1:]...)
+			break
+		}
+	}
+}
+
+// requeueConversationSteering un-delivers guidance a participant drained on a call
+// that failed before the model could act on it, so the next participant (or the
+// adjudicator) still receives it.
+func (s *Server) requeueConversationSteering(busyKey, participant string, texts []string) {
+	if len(texts) == 0 {
+		return
+	}
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	run := s.chatSteer[busyKey]
+	if run == nil {
+		return
+	}
+	wanted := make(map[string]bool, len(texts))
+	for _, text := range texts {
+		wanted[text] = true
+	}
+	for i := len(run.history) - 1; i >= 0; i-- {
+		item := run.history[i]
+		if !wanted[item.text] || !item.seen[participant] {
+			continue
+		}
+		item.seen[participant] = false
+		delete(wanted, item.text)
+		present := false
+		for _, queued := range run.items {
+			if queued == item {
+				present = true
+				break
+			}
+		}
+		if !present {
+			run.items = append(run.items, item)
+		}
+		if len(wanted) == 0 {
+			break
+		}
+	}
 }
 
 // drainConversationSteering returns, as one batch, every accepted message the
@@ -226,7 +320,8 @@ func (s *Server) pgSteerConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	// A rejected request must not touch the transcript: the queue admits it (or
 	// not) before anything is persisted.
-	queued, err := s.queueConversationSteering(s.convBusyKey(c.ID), msg)
+	busyKey := s.convBusyKey(c.ID)
+	queued, id, err := s.queueConversationSteering(busyKey, msg)
 	if err != nil {
 		writeError(w, http.StatusConflict, err)
 		return
@@ -236,9 +331,15 @@ func (s *Server) pgSteerConversation(w http.ResponseWriter, r *http.Request) {
 	// Keep the marker in the lazy-loaded detail too, so the bubble does not lose
 	// its "Steering:" label once the full text arrives.
 	ua.Detail = "Steering: " + msg
+	// The item stays invisible to tool hooks until its row is persisted, so a
+	// blocked tool can never be ordered before the guidance it reacted to.
 	if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
+		s.dropConversationSteering(busyKey, id)
 		log.Printf(locale.Text(responseLanguage(w), "[conv %d] append steering failed: %v"), c.ID, err)
+		writeError(w, http.StatusInternalServerError, err)
+		return
 	}
+	s.readyConversationSteering(busyKey, id)
 	_ = pg.TouchConversation(c.ID)
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "steering", "queued": queued})
 }

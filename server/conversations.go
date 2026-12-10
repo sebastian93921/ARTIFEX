@@ -438,11 +438,11 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[conv %d] %d steering message(s) undelivered at stop", c.ID, len(pending))
 	}
 	if cancel == nil {
-		writeJSON(w, 200, map[string]any{"status": "idle"}) // nothing running
+		writeJSON(w, 200, map[string]any{"status": "idle", "undelivered": len(pending)}) // nothing running
 		return
 	}
 	cancel(agent.AbortChatStoppedByUser)
-	writeJSON(w, 200, map[string]any{"status": "stopping"})
+	writeJSON(w, 200, map[string]any{"status": "stopping", "undelivered": len(pending)})
 }
 
 // pgSendConversationMessage persists the human turn, then runs the agent in the
@@ -634,6 +634,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		// post-run DB work, so nothing accepted in the teardown window is dropped.
 		if pending := s.stopConversationSteering(busyKey); len(pending) > 0 {
 			log.Printf("[conv %d] %d steering message(s) undelivered when the run ended", c.ID, len(pending))
+			// Surface it in the transcript: the operator must know guidance was
+			// accepted but never acted on.
+			if s.m != nil && s.m.pg != nil {
+				notice := locale.Text(locale.FromContext(ctx), "%d steering message(s) could not be delivered because the run ended first.", len(pending))
+				_, _ = s.m.pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+					Summary: notice, Detail: notice})
+			}
 		}
 		cancel(agent.AbortChatTurnFinished)
 		s.chatMu.Lock()
@@ -787,7 +794,12 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// retest/chain state is started, the agent resolved and the workspace is open.
 	// A stop that landed earlier already latched the state closed, so this fails.
 	if ctx.Err() != nil || !s.armConversationSteering(busyKey) {
-		return // stopped before the steerable window opened; the defers seal it
+		// A stop can win between the steering latch and the cancel call, so the run
+		// may see a closed steering state with a still-live ctx. It was stopped all
+		// the same: seal it that way instead of as a failure.
+		finishStatus, finishReason = "stopped", locale.Text(locale.FromContext(ctx), "Retest stopped or the service shut down")
+		chainStatus, chainReason = "stopped", locale.Text(locale.FromContext(ctx), "Chain analysis stopped or the service shut down")
+		return
 	}
 	s.setSteeringParticipants(busyKey, []string{agentKey})
 	emit := func(rec db.Activity) {

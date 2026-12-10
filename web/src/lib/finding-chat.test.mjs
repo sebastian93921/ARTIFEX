@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { catalogs } from "../i18n/catalog.ts";
 import { interpolate } from "../i18n/format.ts";
-import { findingChatHref, findingChatPrompt, normalizeFindingId, stableFindingId } from "./finding-chat.ts";
+import {
+  findingChatHref,
+  findingChatPrompt,
+  normalizeFindingId,
+  retranslateFindingDraft,
+  stableFindingId,
+} from "./finding-chat.ts";
 
 test("finding Chat only prefills context and forbids automatic target actions", () => {
   const prompt = findingChatPrompt("618");
@@ -45,4 +51,15 @@ test("the draft prompt is translated, so a zh client does not get English text",
   // Both catalogs carry the key, so no locale falls back to a bare placeholder.
   assert.ok(catalogs.en["interface.m3009"]);
   assert.ok(catalogs.zh["interface.m3009"]);
+});
+
+test("a zh hard load re-translates an untouched prefill but never user edits", () => {
+  const en = findingChatPrompt("618", (params) => interpolate(catalogs.en["interface.m3009"], params));
+  const zh = findingChatPrompt("618", (params) => interpolate(catalogs.zh["interface.m3009"], params));
+  // Untouched prefill: the late locale switch replaces it with the zh prompt.
+  assert.equal(retranslateFindingDraft(en, en, zh), zh);
+  // The user typed something: the draft wins and is left alone.
+  assert.equal(retranslateFindingDraft(`${en} plus my note`, en, zh), `${en} plus my note`);
+  // Already translated: stays as it is.
+  assert.equal(retranslateFindingDraft(zh, zh, zh), zh);
 });

@@ -33,6 +33,13 @@ export function findingChatHref(finding: { finding_id?: string; id?: string } | 
   return id ? `/chat?finding=${encodeURIComponent(id)}` : "";
 }
 
+// retranslateFindingDraft re-renders the prefill after the locale initializes on a
+// hard load, but only while the draft is still exactly the untouched prefill.
+export function retranslateFindingDraft(current: string, previousPrefill: string, nextPrefill: string): string {
+  if (!nextPrefill) return current;
+  return current === previousPrefill ? nextPrefill : current;
+}
+
 // findingChatPrompt only pre-fills the draft; nothing runs until Send. The text
 // comes from the i18n catalog (interface.m3009), so a zh client drafts zh text.
 export function findingChatPrompt(findingId: string, t: FindingPromptTranslator = englishPrompt): string {

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,18 @@ import (
 	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/locale"
 )
+
+// queueReady accepts one steering message and publishes it, mirroring the handler's
+// successful persist path (invisible until its transcript row exists).
+func queueReady(t *testing.T, s *Server, busyKey, msg string) int {
+	t.Helper()
+	queued, id, err := s.queueConversationSteering(busyKey, msg)
+	if err != nil {
+		t.Fatalf("queue steering: %v", err)
+	}
+	s.readyConversationSteering(busyKey, id)
+	return queued
+}
 
 func stopConversation(s *Server, id int64) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
@@ -102,7 +115,7 @@ func TestConversationSteeringRejectedDuringAdmissionWindow(t *testing.T) {
 	if !s.admitConversationRun("conv-1") {
 		t.Fatal("admission not granted")
 	}
-	if _, err := s.queueConversationSteering("conv-1", "too early"); err == nil {
+	if _, _, err := s.queueConversationSteering("conv-1", "too early"); err == nil {
 		t.Fatal("steering was accepted during the admission window")
 	}
 	if pending := s.drainConversationSteering("conv-1", "auto"); len(pending) != 0 {
@@ -113,7 +126,7 @@ func TestConversationSteeringRejectedDuringAdmissionWindow(t *testing.T) {
 	if s.armConversationSteering("conv-1") {
 		t.Fatal("armed a run that has no run context")
 	}
-	if _, err := s.queueConversationSteering("conv-1", "now allowed"); err == nil {
+	if _, _, err := s.queueConversationSteering("conv-1", "now allowed"); err == nil {
 		t.Fatal("steering accepted without a run context")
 	}
 	// A real run context creates the state the turn will arm.
@@ -122,15 +135,13 @@ func TestConversationSteeringRejectedDuringAdmissionWindow(t *testing.T) {
 	if !s.armConversationSteering("conv-1") {
 		t.Fatal("arm refused on a live run")
 	}
-	if _, err := s.queueConversationSteering("conv-1", "now allowed"); err != nil {
-		t.Fatalf("steering refused after the run became steerable: %v", err)
-	}
+	queueReady(t, s, "conv-1", "now allowed")
 	// A stop that beats the goroutine latches the state closed; arming must fail.
 	s.stopConversationSteering("conv-1")
 	if s.armConversationSteering("conv-1") {
 		t.Fatal("re-armed an already stopped run")
 	}
-	if _, err := s.queueConversationSteering("conv-1", "too late"); err == nil {
+	if _, _, err := s.queueConversationSteering("conv-1", "too late"); err == nil {
 		t.Fatal("stopped run accepted steering")
 	}
 }
@@ -163,7 +174,7 @@ func TestConversationSteeringRejectedSendLeavesNoState(t *testing.T) {
 	if busy || steer != nil {
 		t.Fatalf("rejected send leaked run state: busy=%v steering=%v", busy, steer)
 	}
-	if _, err := s.queueConversationSteering(busyKey, "late"); err == nil {
+	if _, _, err := s.queueConversationSteering(busyKey, "late"); err == nil {
 		t.Fatal("idle conversation accepted steering")
 	}
 }
@@ -215,7 +226,7 @@ func TestConversationSteeringStopClosesBeforeTeardown(t *testing.T) {
 	if rows := steeringActivities(t, s, conv.ID); len(rows) != 1 {
 		t.Fatalf("a rejected steering request wrote a transcript row: %+v", rows)
 	}
-	if _, err := s.queueConversationSteering(busyKey, "after stop"); err == nil {
+	if _, _, err := s.queueConversationSteering(busyKey, "after stop"); err == nil {
 		t.Fatal("steering was still accepted after the stop closed the run")
 	}
 	cancel(agent.AbortChatTurnFinished)
@@ -232,12 +243,8 @@ func TestConversationSteeringCloseHandsBackLeftovers(t *testing.T) {
 	if !s.armConversationSteering(busyKey) {
 		t.Fatal("arm refused on a live run")
 	}
-	if _, err := s.queueConversationSteering(busyKey, "one"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.queueConversationSteering(busyKey, "two"); err != nil {
-		t.Fatal(err)
-	}
+	queueReady(t, s, busyKey, "one")
+	queueReady(t, s, busyKey, "two")
 	if batch := s.drainConversationSteering(busyKey, "alpha"); strings.Join(batch, ",") != "one,two" {
 		t.Fatalf("batch drain = %v, want both messages in one batch", batch)
 	}
@@ -253,7 +260,7 @@ func TestConversationSteeringCloseHandsBackLeftovers(t *testing.T) {
 	if pending := s.closeConversationSteering(busyKey, "adjudicator"); len(pending) != 0 {
 		t.Fatalf("close is not idempotent: %v", pending)
 	}
-	if _, err := s.queueConversationSteering(busyKey, "after close"); err == nil {
+	if _, _, err := s.queueConversationSteering(busyKey, "after close"); err == nil {
 		t.Fatal("a closed run accepted steering")
 	}
 
@@ -265,9 +272,7 @@ func TestConversationSteeringCloseHandsBackLeftovers(t *testing.T) {
 	if !s.armConversationSteering(failedKey) {
 		t.Fatal("arm refused")
 	}
-	if _, err := s.queueConversationSteering(failedKey, "undelivered"); err != nil {
-		t.Fatal(err)
-	}
+	queueReady(t, s, failedKey, "undelivered")
 	if pending := s.closeConversationSteering(failedKey); len(pending) != 0 {
 		t.Fatalf("close without a participant must not claim delivery: %v", pending)
 	}
@@ -322,9 +327,7 @@ func TestJointTurnForwardsSteeringToAdjudicator(t *testing.T) {
 		// beta and the adjudicator never saw it.
 		if call.phase == "review" && call.key == "beta" && !queued {
 			queued = true
-			if _, err := s.queueConversationSteering(busyKey, marker); err != nil {
-				t.Errorf("queue steering: %v", err)
-			}
+			queueReady(t, s, busyKey, marker)
 		}
 		return textReply("EVIDENCE-FROM-" + call.key + "-" + call.phase)
 	}})
@@ -349,7 +352,7 @@ func TestJointTurnForwardsSteeringToAdjudicator(t *testing.T) {
 	if adjudications != 1 {
 		t.Fatalf("adjudication ran %d times, want exactly 1 (no extra finalization turn)", adjudications)
 	}
-	if _, err := s.queueConversationSteering(busyKey, "after the turn"); err == nil {
+	if _, _, err := s.queueConversationSteering(busyKey, "after the turn"); err == nil {
 		t.Fatal("the joint turn left its steerable window open")
 	}
 }
@@ -425,9 +428,7 @@ func TestJointPromptsCarryAcceptedSteering(t *testing.T) {
 		calls = append(calls, call{key: c.key, phase: c.phase, prompt: c.prompt})
 		if c.phase == "evidence" && c.key == "alpha" && !queued {
 			queued = true
-			if _, err := s.queueConversationSteering(busyKey, marker); err != nil {
-				t.Errorf("queue steering: %v", err)
-			}
+			queueReady(t, s, busyKey, marker)
 		}
 		return textReply("EVIDENCE-FROM-" + c.key + "-" + c.phase)
 	}})
@@ -488,7 +489,7 @@ func TestEarlyStopLatchesBeforeTurnStarts(t *testing.T) {
 	if calls != 0 {
 		t.Fatalf("a stopped run still called the model %d time(s)", calls)
 	}
-	if _, err := s.queueConversationSteering(busyKey, "too late"); err == nil {
+	if _, _, err := s.queueConversationSteering(busyKey, "too late"); err == nil {
 		t.Fatal("steering accepted on an already stopped run")
 	}
 	if rows := steeringActivities(t, s, conv.ID); len(rows) != 0 {
@@ -513,29 +514,27 @@ func TestSteeringBoundedByPendingDepth(t *testing.T) {
 	}
 	s.setSteeringParticipants(busyKey, []string{"alpha"})
 	for i := 0; i < maxConversationSteeringQueue; i++ {
-		if _, err := s.queueConversationSteering(busyKey, "msg"); err != nil {
-			t.Fatalf("queue %d rejected: %v", i, err)
-		}
+		queueReady(t, s, busyKey, "msg")
 	}
-	if _, err := s.queueConversationSteering(busyKey, "overflow"); err == nil {
+	if _, _, err := s.queueConversationSteering(busyKey, "overflow"); err == nil {
 		t.Fatal("9th pending message was accepted")
 	}
 	if batch := s.drainConversationSteering(busyKey, "alpha"); len(batch) != maxConversationSteeringQueue {
 		t.Fatalf("batch = %d, want %d", len(batch), maxConversationSteeringQueue)
 	}
-	queued, err := s.queueConversationSteering(busyKey, "after delivery")
-	if err != nil {
-		t.Fatalf("a fully delivered queue still rejected new guidance: %v", err)
-	}
+	queued := queueReady(t, s, busyKey, "after delivery")
 	if queued != 1 {
 		t.Fatalf("queued = %d, want 1 (pending), not the turn's history", queued)
 	}
-	// While a joint roster still owes earlier guidance, the depth counts it.
-	if _, err := s.queueConversationSteering(busyKey, "second"); err != nil {
-		t.Fatal(err)
+	// With a joint roster, guidance the other participant still owes counts.
+	s.drainConversationSteering(busyKey, "alpha") // clear the single-agent item
+	s.setSteeringParticipants(busyKey, []string{"alpha", "beta"})
+	for i := 0; i < 3; i++ {
+		queueReady(t, s, busyKey, "joint")
 	}
-	if _, err := s.queueConversationSteering(busyKey, "third"); err != nil {
-		t.Fatal(err)
+	s.drainConversationSteering(busyKey, "alpha")
+	if queued := queueReady(t, s, busyKey, "one more"); queued != 4 {
+		t.Fatalf("queued = %d, want 4 (3 still owed to beta + the new one)", queued)
 	}
 }
 
@@ -667,7 +666,7 @@ func TestRunDeliversSteeringAndNeverLeaksItIntoTheNextTurn(t *testing.T) {
 	if userIdx == 0 || steerIdx == 0 || steerIdx < userIdx {
 		t.Fatalf("steering row was not persisted after the initiating message: %+v", rows)
 	}
-	if _, err := s.queueConversationSteering(busyKey, "after the turn"); err == nil {
+	if _, _, err := s.queueConversationSteering(busyKey, "after the turn"); err == nil {
 		t.Fatal("the finished run stayed steerable")
 	}
 
@@ -681,5 +680,202 @@ func TestRunDeliversSteeringAndNeverLeaksItIntoTheNextTurn(t *testing.T) {
 		if strings.Contains(text, "STEER-ONE") {
 			t.Fatalf("guidance leaked into a later turn: %q", text)
 		}
+	}
+}
+
+// TestJointRosterNarrowingPrunesQueueDepth covers R2: once a specialist has
+// finished, guidance accepted afterwards is owed only to the active participants,
+// so phase-3 queue depth cannot fill up with messages nobody is waiting for.
+func TestJointRosterNarrowingPrunesQueueDepth(t *testing.T) {
+	s := &Server{ctx: context.Background(), chatCancel: map[string]context.CancelCauseFunc{"conv-1": func(error) {}}}
+	busyKey := "conv-1"
+	s.chatSteer = map[string]*conversationSteeringRun{busyKey: {}}
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha", "beta"})
+	for i := 0; i < maxConversationSteeringQueue; i++ {
+		queueReady(t, s, busyKey, "msg")
+	}
+	if batch := s.drainConversationSteering(busyKey, "alpha"); len(batch) != maxConversationSteeringQueue {
+		t.Fatalf("alpha batch = %d", len(batch))
+	}
+	// Beta never ran again: with the old fixed roster these stayed pending forever.
+	if _, _, err := s.queueConversationSteering(busyKey, "overflow"); err == nil {
+		t.Fatal("full fixed roster should still block before narrowing")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha"})
+	queued, _, err := s.queueConversationSteering(busyKey, "after phase 2")
+	if err != nil {
+		t.Fatalf("narrowed roster still rejected guidance: %v", err)
+	}
+	if queued != 1 {
+		t.Fatalf("queued = %d, want 1 pending for the active adjudicator", queued)
+	}
+}
+
+// TestSteeringInvisibleUntilPersisted covers R7: guidance must not reach a tool
+// hook before its transcript row exists.
+func TestSteeringInvisibleUntilPersisted(t *testing.T) {
+	s := &Server{chatCancel: map[string]context.CancelCauseFunc{"conv-1": func(error) {}}}
+	busyKey := "conv-1"
+	s.chatSteer = map[string]*conversationSteeringRun{busyKey: {}}
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha"})
+	_, id, err := s.queueConversationSteering(busyKey, "not yet persisted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if batch := s.drainConversationSteering(busyKey, "alpha"); len(batch) != 0 {
+		t.Fatalf("unpersisted guidance reached the hooks: %v", batch)
+	}
+	s.readyConversationSteering(busyKey, id)
+	if batch := s.drainConversationSteering(busyKey, "alpha"); strings.Join(batch, ",") != "not yet persisted" {
+		t.Fatalf("published guidance was not delivered: %v", batch)
+	}
+	// A failed persist drops the item instead of leaving phantom guidance.
+	_, dropped, err := s.queueConversationSteering(busyKey, "persist failed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.dropConversationSteering(busyKey, dropped)
+	s.readyConversationSteering(busyKey, dropped)
+	if batch := s.drainConversationSteering(busyKey, "alpha"); len(batch) != 0 {
+		t.Fatalf("dropped guidance was still delivered: %v", batch)
+	}
+}
+
+// TestRequeueRestoresGuidanceAfterFailedCall covers R3: guidance drained by a call
+// that failed is handed back for the next participant instead of being lost.
+func TestRequeueRestoresGuidanceAfterFailedCall(t *testing.T) {
+	s := &Server{chatCancel: map[string]context.CancelCauseFunc{"conv-1": func(error) {}}}
+	busyKey := "conv-1"
+	s.chatSteer = map[string]*conversationSteeringRun{busyKey: {}}
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha"})
+	queueReady(t, s, busyKey, "survive the error")
+	batch := s.drainConversationSteering(busyKey, "alpha")
+	if len(batch) != 1 {
+		t.Fatalf("drain = %v", batch)
+	}
+	// The call failed: the adjudicator must still receive it in its next pass.
+	s.requeueConversationSteering(busyKey, "alpha", batch)
+	if again := s.drainConversationSteering(busyKey, "alpha"); strings.Join(again, ",") != "survive the error" {
+		t.Fatalf("requeued guidance did not come back: %v", again)
+	}
+}
+
+// TestJointRequeuesSteeringAfterPhaseError is the integration form of R3: a
+// phase-2 failure on the adjudicator must not swallow guidance before phase 3.
+func TestJointRequeuesSteeringAfterPhaseError(t *testing.T) {
+	s, _ := newRetestServer(t)
+	for _, key := range []string{"alpha", "beta"} {
+		mustTestAgent(t, s, key, strings.ToUpper(key[:1])+key[1:]+" Agent")
+	}
+	conv := newJointConversation(t, s, "alpha", "beta")
+	busyKey := s.convBusyKey(conv.ID)
+	_, cancel := s.conversationRunContext(conv.ID, busyKey)
+	t.Cleanup(func() {
+		cancel(agent.AbortChatTurnFinished)
+		s.chatMu.Lock()
+		delete(s.chatCancel, busyKey)
+		delete(s.chatSteer, busyKey)
+		s.chatMu.Unlock()
+	})
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	ctx := agent.WithChatSteeringDrains(t.Context(), func(participant string) func() []string {
+		return func() []string { return s.drainConversationSteering(busyKey, participant) }
+	})
+
+	const marker = "STEER-THROUGH-ERROR"
+	queued := false
+	var adjudicationPrompt string
+	setRetestProvider(s, retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		call := classifyCall(t, req)
+		if call.phase == "review" && call.key == "alpha" && !queued {
+			queued = true
+			queueReady(t, s, busyKey, marker)
+			return llm.Message{}, "", llm.Usage{}, errors.New("stream failed")
+		}
+		if call.phase == "adjudication" {
+			adjudicationPrompt = call.prompt
+		}
+		return textReply("EVIDENCE-FROM-" + call.key + "-" + call.phase)
+	}})
+	if err := s.runMultiAgentTurn(ctx, conv, "Assess", func(db.Activity) {}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(adjudicationPrompt, marker) {
+		t.Fatalf("adjudication lost guidance drained by the failed phase-2 call: %s", adjudicationPrompt)
+	}
+}
+
+// TestStoppedWindowMarksRetestStopped covers R5: a stop that lands between the
+// steering latch and the cancel call must seal the retest as stopped, not failed.
+func TestStoppedWindowMarksRetestStopped(t *testing.T) {
+	s, fid := newRetestServer(t)
+	retest, conv, created, err := s.m.pg.CreateFindingRetest(t.Context(), fid, "r5")
+	if err != nil || !created {
+		t.Fatalf("create retest: err=%v created=%v", err, created)
+	}
+	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return textReply("should not run")
+	}})
+	busyKey := s.convBusyKey(conv.ID)
+	if !s.admitConversationRun(busyKey) {
+		t.Fatal("admission not granted")
+	}
+	runCtx, cancel := s.conversationRunContext(conv.ID, busyKey)
+	// Simulate the stop window: steering is latched closed while ctx is still live.
+	s.stopConversationSteering(busyKey)
+	s.runConversationTurn(runCtx, cancel, conv, "initial", busyKey)
+
+	done, err := s.m.pg.FindingRetestByID(retest.ID)
+	if err != nil || done == nil {
+		t.Fatalf("retest read: %v", err)
+	}
+	if done.Status != "stopped" {
+		t.Fatalf("retest status = %q (reason %q), want stopped (not failed)", done.Status, done.Error)
+	}
+}
+
+// TestUndeliveredSteeringNotice covers R7's UI surfacing: guidance accepted but
+// never delivered leaves a localized transcript notice, not just a log line.
+func TestUndeliveredSteeringNotice(t *testing.T) {
+	s, _ := newRetestServer(t)
+	conv, err := s.m.pg.CreateConversation("auto", "undelivered notice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(conv.ID) })
+	busyKey := s.convBusyKey(conv.ID)
+	if !s.admitConversationRun(busyKey) {
+		t.Fatal("admission not granted")
+	}
+	runCtx, cancel := s.conversationRunContext(conv.ID, busyKey)
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	// Accepted but never published: the run cannot deliver it.
+	if _, _, err := s.queueConversationSteering(busyKey, "never delivered"); err != nil {
+		t.Fatal(err)
+	}
+	s.runConversationTurn(runCtx, cancel, conv, "hello", busyKey)
+
+	rows := steeringActivities(t, s, conv.ID)
+	notice := ""
+	for _, row := range rows {
+		if strings.Contains(row.Summary, "could not be delivered") {
+			notice = row.Summary
+		}
+	}
+	if notice != "1 steering message(s) could not be delivered because the run ended first." {
+		t.Fatalf("undelivered guidance was not surfaced in the transcript: %+v", rows)
 	}
 }

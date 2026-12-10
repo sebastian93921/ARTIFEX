@@ -515,3 +515,196 @@ func TestChatSteeringWithGuardAndStreaming(t *testing.T) {
 		t.Fatalf("model calls = %d, want the steering continuation to run", provider.calls())
 	}
 }
+
+// activityLog records emitted activities for exact assertions.
+type activityLog struct {
+	mu    sync.Mutex
+	items []db.Activity
+}
+
+func (l *activityLog) emit(a db.Activity) {
+	l.mu.Lock()
+	l.items = append(l.items, a)
+	l.mu.Unlock()
+}
+
+func (l *activityLog) snapshot() []db.Activity {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]db.Activity(nil), l.items...)
+}
+
+func usageReply(text string, in, out int) (llm.Message, string, llm.Usage, error) {
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(text)}}, "end_turn",
+		llm.Usage{InputTokens: in, OutputTokens: out}, nil
+}
+
+// TestStopContinuationFlushesAnswerOneExactly is the R1 regression: after a Stop
+// continuation, the pre-steering answer is one text row and the continuation's
+// answer is one result row — never glued, never duplicated — even with live usage.
+func TestStopContinuationFlushesAnswerOneExactly(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		thinking bool
+	}{
+		{name: "plain text"},
+		{name: "thinking then text", thinking: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &steeringQueue{}
+			q.add("stop and summarise")
+			var call int
+			provider := &recordedProvider{reply: func(_ int, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				call++
+				if call == 1 {
+					return usageReply("answer one", 10, 5)
+				}
+				if tc.thinking {
+					return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+						{Type: llm.BlockThinking, Thinking: "considering guidance"},
+						llm.TextBlock("answer two"),
+					}}, "end_turn", llm.Usage{InputTokens: 20, OutputTokens: 7}, nil
+				}
+				return usageReply("answer two", 20, 7)
+			}}
+			chat := NewChatAgent(provider, "fixture", t.TempDir(), nil, 100000)
+			chat.SetNonStreaming(func() bool { return true })
+			log := &activityLog{}
+			if _, err := chat.Chat(steeringCtx(t, q), "alpha", "conv-1", "start", 8, time.Minute, false, log.emit); err != nil {
+				t.Fatal(err)
+			}
+			var texts, results, usages []db.Activity
+			for _, a := range log.snapshot() {
+				switch a.Kind {
+				case "text":
+					texts = append(texts, a)
+				case "result":
+					results = append(results, a)
+				case "usage":
+					usages = append(usages, a)
+				}
+			}
+			if len(texts) != 1 || texts[0].Summary != "answer one" {
+				t.Fatalf("text rows = %+v, want exactly one 'answer one'", texts)
+			}
+			if len(results) != 1 || results[0].Summary != "answer two" {
+				t.Fatalf("result rows = %+v, want exactly one 'answer two'", results)
+			}
+			if len(usages) == 0 {
+				t.Fatal("no usage activity recorded")
+			}
+			for _, u := range usages {
+				if u.InputTokens == nil || *u.InputTokens == 0 {
+					t.Fatalf("usage row lost its token counts: %+v", u)
+				}
+			}
+			// The continuation's answer must not also appear as a text bubble.
+			for _, text := range texts {
+				if strings.Contains(text.Summary, "answer two") {
+					t.Fatalf("continuation answer duplicated as a text row: %+v", texts)
+				}
+			}
+		})
+	}
+}
+
+type vetoRunner struct {
+	used atomic.Int32
+}
+
+func (v *vetoRunner) PreToolUse(context.Context, string, []byte) (bool, string, []byte) {
+	return false, "", nil
+}
+func (v *vetoRunner) PostToolUse(context.Context, string, []byte, []byte, bool) {}
+func (v *vetoRunner) Stop(context.Context, []llm.Message) (bool, []string, string) {
+	v.used.Add(1)
+	return true, nil, "inner veto"
+}
+
+// TestChatSealSkippedAfterStopHookVeto drives a REAL inner Stop veto through the
+// harness: the run ends prevented, so the seal never runs and no continuation is
+// launched on top of the veto.
+func TestChatSealSkippedAfterStopHookVeto(t *testing.T) {
+	seals := 0
+	provider := &recordedProvider{reply: func(int, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return usageReply("answer", 5, 5)
+	}}
+	veto := &vetoRunner{}
+	chat := NewChatAgent(provider, "fixture", t.TempDir(), nil, 100000)
+	chat.SetNonStreaming(func() bool { return true })
+	chat.extraHooks = veto
+	ctx := WithChatSteeringDrains(t.Context(), func(string) func() []string {
+		return func() []string { return nil }
+	})
+	ctx = WithChatSteeringSeal(ctx, func(string) []string {
+		seals++
+		return []string{"must not run"}
+	})
+	if _, err := chat.Chat(ctx, "alpha", "conv-veto", "start", 8, time.Minute, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if veto.used.Load() == 0 {
+		t.Fatal("inner Stop hook never ran")
+	}
+	if seals != 0 {
+		t.Fatalf("seal ran %d time(s) after a Stop veto", seals)
+	}
+	if provider.calls() != 1 {
+		t.Fatalf("model calls = %d, want 1 (no continuation over a veto)", provider.calls())
+	}
+}
+
+// TestChatContinuationsRespectMaxTurns proves turns accumulate across
+// continuations: a spent budget blocks the late-steering continuation.
+func TestChatContinuationsRespectMaxTurns(t *testing.T) {
+	seals := 0
+	provider := &recordedProvider{reply: func(int, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return usageReply("answer", 5, 5)
+	}}
+	chat := NewChatAgent(provider, "fixture", t.TempDir(), nil, 100000)
+	chat.SetNonStreaming(func() bool { return true })
+	ctx := WithChatSteeringDrains(t.Context(), func(string) func() []string {
+		return func() []string { return nil }
+	})
+	ctx = WithChatSteeringSeal(ctx, func(string) []string {
+		seals++
+		return []string{"late guidance"}
+	})
+	if _, err := chat.Chat(ctx, "alpha", "conv-budget", "start", 1, time.Minute, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if seals != 0 {
+		t.Fatalf("seal ran %d time(s) after the turn budget was spent", seals)
+	}
+	if provider.calls() != 1 {
+		t.Fatalf("model calls = %d, want 1", provider.calls())
+	}
+}
+
+// TestChatContinuationsRespectMaxDuration proves the elapsed-turn check blocks a
+// continuation once the wall-clock budget is spent.
+func TestChatContinuationsRespectMaxDuration(t *testing.T) {
+	seals := 0
+	provider := &recordedProvider{reply: func(int, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		time.Sleep(25 * time.Millisecond)
+		return usageReply("answer", 5, 5)
+	}}
+	chat := NewChatAgent(provider, "fixture", t.TempDir(), nil, 100000)
+	chat.SetNonStreaming(func() bool { return true })
+	ctx := WithChatSteeringDrains(t.Context(), func(string) func() []string {
+		return func() []string { return nil }
+	})
+	ctx = WithChatSteeringSeal(ctx, func(string) []string {
+		seals++
+		return []string{"late guidance"}
+	})
+	if _, err := chat.Chat(ctx, "alpha", "conv-duration", "start", 8, 10*time.Millisecond, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if seals != 0 {
+		t.Fatalf("seal ran %d time(s) after the wall-clock budget was spent", seals)
+	}
+	if provider.calls() != 1 {
+		t.Fatalf("model calls = %d, want 1", provider.calls())
+	}
+}

@@ -238,6 +238,10 @@ type ChatAgent struct {
 	// artifactPublisher persists files published with publish_artifact; nil = the
 	// tool is not offered (task agents have no conversation transcript).
 	artifactPublisher ArtifactPublisher
+
+	// extraHooks, when set, replaces the guard as the inner hook runner. Tests use
+	// it to install a real Stop veto; production leaves it nil.
+	extraHooks harness.HookRunner
 }
 
 func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
@@ -406,21 +410,25 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	}
 	steeringState := &chatSteeringState{}
 	drains := chatSteeringDrainsFrom(ctx)
+	seals := chatSteeringSealFrom(ctx)
 	drain := func() []string { return nil }
 	seal := func() []string { return nil }
 	if drains != nil {
-		drain = drains(agentKey)
-		if drain == nil {
-			drain = func() []string { return nil }
-		}
-		if closeFinal := chatSteeringSealFrom(ctx); closeFinal != nil {
-			seal = func() []string { return closeFinal(agentKey) }
+		if d := drains(agentKey); d != nil {
+			drain = d
 		}
 	}
+	if seals != nil {
+		seal = func() []string { return seals(agentKey) }
+	}
+	steeringWired := drains != nil || seals != nil
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()
 	}
-	if drains != nil {
+	if c.extraHooks != nil {
+		opts.Hooks = c.extraHooks
+	}
+	if steeringWired {
 		opts.Hooks = chatSteeringHooks{inner: opts.Hooks, drain: drain, state: steeringState}
 		// Reset the tool-turn suppression at the next model call.
 		opts.Provider = chatSteeringProvider{Provider: c.prov, reset: steeringState.reset}
@@ -444,22 +452,31 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// revealed tools stay callable across the fresh session.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
 	started := time.Now()
-	text, reason, err := captureRunSession(ctx, s, message, func(r db.Activity) {
+	emitStep := func(r db.Activity) {
 		if emit != nil {
 			r.Worker = agentKey
 			emit(r)
 		}
-	})
+	}
+	text, reason, turns, err := captureRunSessionTurns(ctx, s, message, emitStep)
+	turnsUsed := turns
 	// Guidance accepted after a Stop-triggered continuation is invisible to the
 	// harness (it suppresses further Stop hooks until a tool turn), so it is
 	// delivered here in bounded same-session continuations instead of being
 	// dropped. The same budget covers the turn's final drain (seal), so delivering
 	// late guidance can never extend past MaxTurns/MaxDuration or undo a veto.
+	//
+	// Budget accounting: turns accumulate across continuations (each Prompt starts
+	// the SDK turn counter at 1) and the loop stops once the turn's maxTurns is
+	// spent. Wall clock is checked against the elapsed turn time; a continuation
+	// Prompt does start a fresh SDK MaxDuration window, so this elapsed check —
+	// not the SDK — is what keeps the turn inside its budget.
 	sealed := false
-	for i := 0; i < maxSteeringContinuations && err == nil && ctx.Err() == nil && reason == harness.ReasonCompleted; i++ {
-		// Stay inside the turn's wall-clock budget: a continuation is extra work,
-		// not a fresh run.
+	for i := 0; i < maxSteeringContinuations && steeringWired && err == nil && ctx.Err() == nil && reason == harness.ReasonCompleted; i++ {
 		if maxDuration > 0 && time.Since(started) >= maxDuration {
+			break
+		}
+		if maxTurns > 0 && turnsUsed >= maxTurns {
 			break
 		}
 		batch := drain()
@@ -473,12 +490,8 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		if len(batch) == 0 {
 			break
 		}
-		text, reason, err = captureRunSession(ctx, s, SteeringContinuationText(batch), func(r db.Activity) {
-			if emit != nil {
-				r.Worker = agentKey
-				emit(r)
-			}
-		})
+		text, reason, turns, err = captureRunSessionTurns(ctx, s, SteeringContinuationText(batch), emitStep)
+		turnsUsed += turns
 	}
 	return text, err
 }

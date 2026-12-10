@@ -73,31 +73,50 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 	s.setSteeringParticipants(busyKey, keys)
 
 	// The adjudicator is the last actor and therefore the only participant whose
-	// final drain closes the turn's steerable window.
-	adjudicatorKey := ""
-	run := func(runCtx context.Context, a *db.Agent, prompt string) (string, error) {
+	// final drain closes the turn's steerable window; everyone else leaves the
+	// active roster as they finish, so phase-3 queue depth stays honest.
+	adjudicator := participants[0]
+	adjudicatorKey := participants[0].Key
+	// Only the phase-3 call may close the turn's steerable window: an earlier
+	// participant's final drain must leave the queue open for everyone after it.
+	finalPhase := false
+	evidenceKeys := map[string]bool{}
+	reviewed := map[string]bool{}
+	// syncActive narrows the roster to the participants that can still receive
+	// guidance: the adjudicator plus anyone with evidence not yet reviewed.
+	syncActive := func() {
+		active := []string{adjudicatorKey}
+		for _, a := range participants {
+			if a.Key == adjudicatorKey || reviewed[a.Key] || !evidenceKeys[a.Key] {
+				continue
+			}
+			active = append(active, a.Key)
+		}
+		s.setSteeringParticipants(busyKey, active)
+	}
+	run := func(runCtx context.Context, a *db.Agent, prompt string) (string, []string, error) {
 		if err := runCtx.Err(); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		// The participant's own binding wins, then the conversation's profile,
 		// then the global config — the same precedence a single-agent turn uses,
 		// resolved per participant so each agent gets its own profile and prompt.
 		ca := s.resolveChatAgent(&db.Conversation{AgentKey: a.Key, LLMProfileID: c.LLMProfileID})
 		if ca == nil {
-			return "", locale.Errorf("%s has no usable LLM configuration", a.Name)
+			return "", nil, locale.Errorf("%s has no usable LLM configuration", a.Name)
 		}
 		budget := time.Duration(a.RunSecs) * time.Second
 		if !deadline.IsZero() {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
-				return "", locale.NewError("The joint conversation reached its time limit")
+				return "", nil, locale.NewError("The joint conversation reached its time limit")
 			}
 			if budget <= 0 || remaining < budget {
 				budget = remaining
 			}
 		}
 		runCtx = agent.WithChatSteeringSeal(runCtx, func(participant string) []string {
-			if participant == adjudicatorKey {
+			if finalPhase && participant == adjudicatorKey {
 				return s.closeConversationSteering(busyKey, participant)
 			}
 			return s.drainConversationSteering(busyKey, participant)
@@ -105,26 +124,32 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		// Drain and commit in one step, right before the model call starts: guidance
 		// accepted before this participant's first call is IN the prompt, so it
 		// never answers blind and then rewrites the same phase steered.
-		if batch := s.drainConversationSteering(busyKey, a.Key); len(batch) > 0 {
-			prompt += jointSteeringSection(locale.FromContext(runCtx), batch)
+		steering := s.drainConversationSteering(busyKey, a.Key)
+		if len(steering) > 0 {
+			prompt += jointSteeringSection(locale.FromContext(runCtx), steering)
 		}
-		return ca.Chat(runCtx, a.Key, sessionFor(a), prompt, a.MaxTurns, budget, a.WebSearch, emit)
+		text, err := ca.Chat(runCtx, a.Key, sessionFor(a), prompt, a.MaxTurns, budget, a.WebSearch, emit)
+		return text, steering, err
 	}
 
 	// Phase 1 — evidence pass, in participant order.
 	evidence := make(map[string]string, len(participants))
 	var lastErr error
 	for _, a := range participants {
-		text, err := run(ctx, a, evidencePrompt(lang, a, participants, msg))
+		text, steering, err := run(ctx, a, evidencePrompt(lang, a, participants, msg))
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			// The guidance this call consumed never reached a working model, so put
+			// it back for the participants that still run.
+			s.requeueConversationSteering(busyKey, a.Key, steering)
 			lastErr = err
 			reportParticipantFailure(emit, a, locale.Text(lang, "evidence pass"), err, lang)
 			continue
 		}
 		evidence[a.Key] = text
+		evidenceKeys[a.Key] = true
 	}
 	if len(evidence) == 0 {
 		if lastErr == nil {
@@ -132,6 +157,18 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		}
 		return lastErr
 	}
+	// Phase 1 decided who can still speak: a participant without evidence is gone.
+	adjudicator = participants[0]
+	if !evidenceKeys[adjudicator.Key] {
+		for _, a := range participants {
+			if evidenceKeys[a.Key] {
+				adjudicator = a
+				break
+			}
+		}
+	}
+	adjudicatorKey = adjudicator.Key
+	syncActive()
 
 	// Phase 2 — review/rebuttal: each participant sees the others' evidence.
 	reviews := make(map[string]string, len(evidence))
@@ -139,30 +176,25 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		if _, ok := evidence[a.Key]; !ok {
 			continue // already reported; the remaining agents still get to review
 		}
-		text, err := run(ctx, a, reviewPrompt(lang, a, participants, evidence, msg))
+		text, steering, err := run(ctx, a, reviewPrompt(lang, a, participants, evidence, msg))
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			lastErr = err
+			// Re-queue instead of losing guidance drained by the failed call.
+			s.requeueConversationSteering(busyKey, a.Key, steering)
 			reportParticipantFailure(emit, a, locale.Text(lang, "review pass"), err, lang)
-			continue
+		} else {
+			reviews[a.Key] = text
 		}
-		reviews[a.Key] = text
+		reviewed[a.Key] = true
+		syncActive()
 	}
 
-	// Phase 3 — one adjudication by the primary participant, or by the first
-	// participant that produced evidence when the primary failed.
-	adjudicator := participants[0]
-	if _, ok := evidence[adjudicator.Key]; !ok {
-		for _, a := range participants {
-			if _, ok := evidence[a.Key]; ok {
-				adjudicator = a
-				break
-			}
-		}
-	}
-	adjudicatorKey = adjudicator.Key
+	// Phase 3 — the adjudicator alone is left in the active steering roster, so the
+	// queue depth counts only guidance it still owes.
+	syncActive()
+	finalPhase = true
 	adjudicationCtx := ctx
 	if adjudicator.Key == db.FindingRetestAgentKey {
 		// Mark the retester's adjudication phase: the only joint phase allowed to
@@ -174,10 +206,11 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		// save a chain conclusion.
 		adjudicationCtx = withChainAdjudication(adjudicationCtx, c.ID, adjudicator.Key)
 	}
-	if _, err := run(adjudicationCtx, adjudicator, adjudicationPrompt(lang, adjudicator, participants, evidence, reviews, msg)); err != nil {
+	if _, steering, err := run(adjudicationCtx, adjudicator, adjudicationPrompt(lang, adjudicator, participants, evidence, reviews, msg)); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		s.requeueConversationSteering(busyKey, adjudicator.Key, steering)
 		reportParticipantFailure(emit, adjudicator, locale.Text(lang, "adjudication"), err, lang)
 		return err
 	}

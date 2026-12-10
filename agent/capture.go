@@ -36,6 +36,13 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 // multiple prompts on the SAME conversation (e.g. a settlement round that reuses
 // the worker's accumulated context after the main run hit max_turns).
 func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	text, reason, _, err := captureRunSessionTurns(ctx, s, input, emit)
+	return text, reason, err
+}
+
+// captureRunSessionTurns is captureRunSession plus the SDK turn count of the run,
+// so a caller running several prompts on one session can hold the overall budget.
+func captureRunSessionTurns(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, int, error) {
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
 	var reason harness.TerminalReason
@@ -80,6 +87,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	var lastUsage *llm.Usage
 
 	var finalText string
+	var turns int
 	var rerr error
 	for ev, err := range s.Prompt(ctx, input) {
 		if err != nil {
@@ -87,10 +95,19 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			if ctx.Err() != nil { // engine/user cancellation, not a provider failure
 				sum, detail := terminalText(ctx, &harness.Terminal{Reason: reason, Err: ctx.Err()}, lastTool)
 				rec(activityWithUsage(db.Activity{Kind: "result", Summary: firstLine(sum, 400), Detail: detail}, lastUsage))
-				return finalText, reason, ctx.Err()
+				return finalText, reason, turns, ctx.Err()
 			}
 			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: locale.Text(locale.FromContext(ctx), "Execution failed: ") + err.Error(), Detail: err.Error()}, lastUsage))
-			return finalText, reason, err
+			return finalText, reason, turns, err
+		}
+		// Live steering cut the previous answer short and the harness continued on
+		// the same stream: flush that finished answer on the FIRST event of the new
+		// model call (text, thinking, tool use or result), before it can be glued to
+		// the continuation's text. Doing this here — not on KindUsage — is what keeps
+		// the KindResult de-dup intact for the continuation on plain and thinking
+		// models alike, and it never depends on usage being reported.
+		if st := chatSteeringStateFrom(ctx); st != nil && st.takeStopped() {
+			flush()
 		}
 		switch ev.Kind {
 		case harness.KindToolUse:
@@ -135,13 +152,8 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		case harness.KindUsage:
 			// live cumulative token usage (per model turn). Emitted as a non-rendered
 			// "usage" activity carrying only the token fields; the UI uses the latest
-			// one for a running session's live token count. The buffer is kept for the
-			// KindResult de-dup, EXCEPT after live steering cut a text-only answer
-			// short: that answer is a finished message of its own, and gluing it to the
-			// continuation's text would emit both as one duplicated bubble.
-			if st := chatSteeringStateFrom(ctx); st != nil && st.takeStopped() {
-				flush()
-			}
+			// one for a running session's live token count. Don't flush() here — the
+			// buffered final-answer text must stay for the KindResult de-dup.
 			if ev.Usage != nil {
 				u := *ev.Usage
 				lastUsage = &u
@@ -156,6 +168,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				}
 				finalText = ev.Terminal.Text
 				reason = ev.Terminal.Reason
+				turns = ev.Terminal.Turns
 				// the buffered tail text usually equals Terminal.Text (final answer);
 				// drop it to avoid a duplicate record, the result row carries it.
 				if tkind == "text" && strings.TrimSpace(tbuf.String()) == strings.TrimSpace(ev.Terminal.Text) {
@@ -179,7 +192,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		}
 	}
 	flush() // safety: any unflushed text if the stream ended without KindResult
-	return finalText, reason, rerr
+	return finalText, reason, turns, rerr
 }
 
 func activityWithUsage(activity db.Activity, usage *llm.Usage) db.Activity {
