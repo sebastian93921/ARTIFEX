@@ -195,8 +195,6 @@ func (st *chatSteeringState) take(drain func() []string) (skip bool, batch []str
 	return false, batch
 }
 
-
-
 type chatSteeringHooks struct {
 	inner harness.HookRunner
 	drain func() []string

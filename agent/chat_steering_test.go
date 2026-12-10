@@ -708,6 +708,7 @@ func TestChatContinuationsRespectMaxDuration(t *testing.T) {
 		t.Fatalf("model calls = %d, want 1", provider.calls())
 	}
 }
+
 // TestSteeringHooksOnlyFireForMainLoopCalls covers M3: the provider stays raw, so a
 // call made directly against it (what compaction's summarizer does) never starts or
 // commits a steering turn.
