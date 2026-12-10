@@ -798,9 +798,15 @@ function ChatView({
   // new activity → stick to bottom only if the user is already pinned there
   // biome-ignore lint/correctness/useExhaustiveDependencies: message and running changes intentionally retrigger bottom anchoring.
   React.useLayoutEffect(() => {
-    if (approvalFocus.state || !atBottomRef.current) return;
+    if (approvalFocus.state) return;
     const vp = viewport();
-    if (vp) vp.scrollTop = vp.scrollHeight;
+    if (!vp) return;
+    if (running) {
+      vp.scrollTop = vp.scrollHeight;
+      atBottomRef.current = true;
+      return;
+    }
+    if (atBottomRef.current) vp.scrollTop = vp.scrollHeight;
   }, [messages, running, viewport, approvalFocus.state]);
 
   // Per-conversation token total, live — same accounting as the main-agent
