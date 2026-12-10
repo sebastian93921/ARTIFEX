@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -82,6 +83,7 @@ func (s *Server) orchestrationTools(langs ...locale.Lang) []actool.CoreTool {
 		s.toolSearchWorkerTraces(langs...),
 		s.toolGetTaskNodeDetail(langs...),
 		s.toolUpdateFindingReport(langs...),
+		s.toolUpdateFindingStatus(langs...),
 		s.toolGetFindingTraffic(langs...),
 		s.toolBindFindingTraffic(langs...),
 	}
@@ -460,6 +462,88 @@ func (s *Server) toolUpdateFindingReport(langs ...locale.Lang) actool.CoreTool {
 		})
 }
 
+// maxFindingStatusReasonRunes bounds the audit reason a status change may carry.
+const maxFindingStatusReasonRunes = 2000
+
+// findingStatusChoices is the canonical triage-state list the tool advertises and
+// validates against; it is the same set db.ValidFindingStatus accepts.
+func findingStatusChoices() []any {
+	return []any{
+		db.FindingPending, db.FindingInProgress, db.FindingConfirmed, db.FindingResolved, db.FindingFixed,
+		db.FindingFalsePositive, db.FindingIgnored, db.FindingDuplicate, db.FindingRiskAccepted,
+	}
+}
+
+// toolUpdateFindingStatus changes a standalone finding's triage status with a
+// mandatory audit reason and an optional optimistic-concurrency guard. Unlike
+// update_finding_report, finding_id here is the findings-table row ID.
+func (s *Server) toolUpdateFindingStatus(langs ...locale.Lang) actool.CoreTool {
+	lang := locale.First(langs)
+	return wrTool("update_finding_status",
+		locale.Text(lang, "Change a registered finding's triage status (pending, in_progress, confirmed, resolved, fixed, false_positive, ignored, duplicate, risk_accepted). finding_id is the standalone findings-table row ID, not an exploration node ID. reason is required and is recorded in the status-change notification for audit. When expected_status is supplied and no longer matches, nothing is changed and no notification is sent."),
+		objSchema(map[string]any{
+			"finding_id":      map[string]any{"type": "integer", "description": locale.Text(lang, "Standalone findings-table finding ID")},
+			"status":          map[string]any{"type": "string", "enum": findingStatusChoices(), "description": locale.Text(lang, "New triage status")},
+			"reason":          strParam(locale.Text(lang, "Required justification: the evidence behind this status change")),
+			"expected_status": map[string]any{"type": "string", "enum": findingStatusChoices(), "description": locale.Text(lang, "Optional current status you expect; a mismatch changes nothing")},
+		}, "finding_id", "status", "reason"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				FindingID      json.RawMessage `json:"finding_id"`
+				Status         string          `json:"status"`
+				Reason         string          `json:"reason"`
+				ExpectedStatus string          `json:"expected_status"`
+			}
+			_ = json.Unmarshal(in, &a)
+			// Number-or-numeric-string parsing, same as every other ID argument.
+			id := parseProfileID(a.FindingID)
+			if id <= 0 {
+				return actool.Errorf(locale.Text(locale.FromContext(ctx), "Invalid finding_id: pass the standalone findings-table ID")), nil
+			}
+			status := strings.ToLower(strings.TrimSpace(a.Status))
+			if !db.ValidFindingStatus(status) {
+				return actool.Errorf(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "Invalid status %q; use one of: %s"), a.Status, strings.Join(findingStatusNames(), ", "))), nil
+			}
+			expected := strings.ToLower(strings.TrimSpace(a.ExpectedStatus))
+			if expected != "" && !db.ValidFindingStatus(expected) {
+				return actool.Errorf(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "Invalid expected_status %q; use one of: %s"), a.ExpectedStatus, strings.Join(findingStatusNames(), ", "))), nil
+			}
+			reason := strings.TrimSpace(a.Reason)
+			if reason == "" {
+				return actool.Errorf(locale.Text(locale.FromContext(ctx), "reason is required: record the evidence behind this status change")), nil
+			}
+			if n := utf8.RuneCountInString(reason); n > maxFindingStatusReasonRunes {
+				return actool.Errorf(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "reason is too long (%d characters); keep it under %d"), n, maxFindingStatusReasonRunes)), nil
+			}
+			res, err := s.m.pg.UpdateFindingStatus(ctx, id, db.FindingStatusChange{Status: status, ExpectedStatus: expected, Reason: reason})
+			if err != nil {
+				return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
+			}
+			switch {
+			case !res.Found:
+				return actool.Errorf(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "No finding with finding_id=%d"), id)), nil
+			case res.Conflict:
+				return actool.Errorf(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "finding %d is %q, not the expected %q; nothing changed — re-read the finding and retry"), id, res.From, expected)), nil
+			case !res.Changed:
+				return actool.Text(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "finding %d is already %s; no change"), id, status)), nil
+			}
+			notice := locale.Text(locale.FromContext(ctx), "notification recorded")
+			if !res.Notified {
+				notice = locale.Text(locale.FromContext(ctx), "status saved, notification registration failed")
+			}
+			return actool.Text(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "finding %d status %s -> %s (%s)"), id, res.From, res.To, notice)), nil
+		})
+}
+
+// findingStatusNames is the printable form of findingStatusChoices.
+func findingStatusNames() []string {
+	out := make([]string, 0, len(findingStatusChoices()))
+	for _, v := range findingStatusChoices() {
+		out = append(out, fmt.Sprint(v))
+	}
+	return out
+}
+
 // deriveTaskStatus mirrors listTasks' status derivation for the list_tasks tool.
 func (s *Server) deriveTaskStatus(t *Task) string {
 	lifecycle := t.lifecycleSnapshot()
@@ -498,6 +582,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedPlannerDefaultBindings()
 	s.seedPlannerListAssetsBinding()
 	s.seedCompanyScopeRebind()
+	s.seedUpdateFindingStatusTool()
 	s.seedWorkerReadToolsUnbind() // One-time removal of worker defaults for list_facts/list_companies/list_worker_traces.
 	s.seedWorkerReadbackRebind()  // One-time repair of prior migration: rebind search_all_worker_traces/get_worker_trace/node_detail to worker.
 	s.seedAutoReportFindingBinding()
@@ -921,6 +1006,30 @@ func (s *Server) seedAutoDefaultBindings() {
 	keys = append(keys, "insert_assets", "add_company_scope", "list_assets")
 	if err := s.m.pg.AddAgentToToolBinding("auto", keys); err != nil {
 		log.Printf(locale.Text(locale.ServerDefault(), "[auto] Default tool binding failed: %v"), err)
+		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// seedUpdateFindingStatusTool gives databases seeded before the tool existed its
+// defaults and Auto binding, without touching any other agent's bindings.
+func (s *Server) seedUpdateFindingStatusTool() {
+	const flag = "finding_status_tool_seed_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, t := range s.orchestrationTools(locale.En) {
+		if t.Name() != "update_finding_status" {
+			continue
+		}
+		schema, _ := json.Marshal(t.InputSchema())
+		if err := s.m.pg.RefreshToolDefaults(t.Name(), t.Description(), schema); err != nil {
+			log.Printf(locale.Text(locale.ServerDefault(), "[tools] update_finding_status refresh failed: %v"), err)
+			return
+		}
+	}
+	if err := s.m.pg.AddAgentToToolBinding("auto", []string{"update_finding_status"}); err != nil {
+		log.Printf(locale.Text(locale.ServerDefault(), "[tools] update_finding_status binding failed: %v"), err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")

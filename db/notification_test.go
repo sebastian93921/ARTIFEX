@@ -872,3 +872,108 @@ func TestFinishFindingRetestEmitsStatusChange(t *testing.T) {
 		t.Fatalf("Snapshot lacks rendering fields: %+v", snap)
 	}
 }
+
+// TestUpdateFindingStatusExpectedGuardAndReason covers the agent-facing transition:
+// an expected-status mismatch writes nothing and notifies nobody, a real change
+// records the audit reason, and a same-status replay adds no event.
+func TestUpdateFindingStatusExpectedGuardAndReason(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := context.Background()
+	tk, err := d.CreateTask("Update status guard test", "Goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(tk.ID)
+	es := d.Exploration(tk.ExplorationID)
+	f, err := es.RecordFinding(ctx, RecordFindingInput{
+		TaskID: tk.ID, Worker: "test", VulnClass: "SSRF", Name: "Guard case",
+		Severity: "high", Summary: "Summary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Exec(`DELETE FROM notification_events WHERE finding_id=$1`, f.FindingID) })
+	countEvents := func() int {
+		var n int
+		if err := d.QueryRow(`SELECT count(*) FROM notification_events WHERE finding_id=$1 AND kind=$2`,
+			f.FindingID, notify.EventFindingStatusChanged).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	status := func() string {
+		var s string
+		if err := d.QueryRow(`SELECT status FROM findings WHERE id=$1`, f.FindingID).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	baseEvents := countEvents()
+
+	// Stale expectation: nothing changes and no event is recorded.
+	res, err := d.UpdateFindingStatus(ctx, f.FindingID, FindingStatusChange{
+		Status: "fixed", ExpectedStatus: "confirmed", Reason: "stale attempt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Found || !res.Conflict || res.Changed || res.Notified {
+		t.Fatalf("conflict result = %+v", res)
+	}
+	if got := status(); got != FindingPending {
+		t.Fatalf("conflict mutated status to %q", got)
+	}
+	if got := countEvents(); got != baseEvents {
+		t.Fatalf("conflict emitted %d event(s)", got-baseEvents)
+	}
+
+	// A guarded, matching transition applies and records the reason.
+	res, err = d.UpdateFindingStatus(ctx, f.FindingID, FindingStatusChange{
+		Status: "confirmed", ExpectedStatus: "pending", Reason: "  reproduced with a live replay  ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed || res.Conflict || res.From != FindingPending || res.To != FindingConfirmed {
+		t.Fatalf("transition result = %+v", res)
+	}
+	if got := status(); got != FindingConfirmed {
+		t.Fatalf("status = %q, want confirmed", got)
+	}
+	var snap notify.Snapshot
+	var raw []byte
+	if err := d.QueryRow(`SELECT snapshot FROM notification_events WHERE finding_id=$1 AND kind=$2`,
+		f.FindingID, notify.EventFindingStatusChanged).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.FromStatus != FindingPending || snap.ToStatus != FindingConfirmed || snap.Reason != "reproduced with a live replay" {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+
+	// Replaying the same status (with or without the guard) must not duplicate the event.
+	after := countEvents()
+	for _, change := range []FindingStatusChange{
+		{Status: "confirmed", Reason: "replay"},
+		{Status: "confirmed", ExpectedStatus: "confirmed", Reason: "replay"},
+	} {
+		res, err := d.UpdateFindingStatus(ctx, f.FindingID, change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Changed || res.Conflict || res.Notified {
+			t.Fatalf("replay result = %+v", res)
+		}
+	}
+	if got := countEvents(); got != after {
+		t.Fatalf("replay emitted %d extra event(s)", got-after)
+	}
+
+	// Missing finding is reported, not created.
+	res, err = d.UpdateFindingStatus(ctx, 999999999, FindingStatusChange{Status: "fixed", Reason: "n/a"})
+	if err != nil || res.Found {
+		t.Fatalf("missing finding result = %+v err=%v", res, err)
+	}
+}

@@ -480,7 +480,63 @@ func (d *DB) SetFindingStatusWithNotify(ctx context.Context, id int64, status st
 //
 // Return previous status, existence, actual status change, and event-registration success as
 // from/found/changed/notified. Registration failure does not block status updates; see RecordNotificationEventTx.
+// FindingStatusChange is one requested finding status transition.
+type FindingStatusChange struct {
+	// Status is the requested new triage state.
+	Status string
+	// ExpectedStatus, when set, is the state the caller believes the finding is in.
+	// A mismatch aborts the transition without writing or notifying.
+	ExpectedStatus string
+	// Reason is the justification recorded in the status-change notification.
+	Reason string
+}
+
+// FindingStatusResult reports what one transition did.
+type FindingStatusResult struct {
+	From     string
+	To       string
+	Found    bool
+	Changed  bool
+	Notified bool
+	// Conflict is true when ExpectedStatus was set and did not match the stored
+	// status. Nothing was written and no event was recorded.
+	Conflict bool
+}
+
+// UpdateFindingStatus applies a status change with an optional optimistic-concurrency
+// guard and an audit reason. It is the entry point for agent tools: the caller
+// validates the status itself, while the transaction re-checks the expected state
+// under a row lock so a stale expectation can never overwrite a newer transition.
+func (d *DB) UpdateFindingStatus(ctx context.Context, id int64, change FindingStatusChange) (FindingStatusResult, error) {
+	var res FindingStatusResult
+	err := d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		var txErr error
+		res, txErr = UpdateFindingStatusTx(ctx, tx, id, change)
+		return txErr
+	})
+	return res, err
+}
+
+// UpdateFindingStatusTx is UpdateFindingStatus inside the caller's transaction.
+func UpdateFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, change FindingStatusChange) (FindingStatusResult, error) {
+	// Normalize the audit text here so every caller records the same trimmed reason.
+	change.Status = strings.TrimSpace(change.Status)
+	change.ExpectedStatus = strings.TrimSpace(change.ExpectedStatus)
+	change.Reason = strings.TrimSpace(change.Reason)
+	from, found, changed, notified, conflict, err := setFindingStatusTx(ctx, tx, id, change.Status, change.ExpectedStatus, change.Reason)
+	return FindingStatusResult{From: from, To: change.Status, Found: found, Changed: changed, Notified: notified, Conflict: conflict}, err
+}
+
+// SetFindingStatusTx updates status and registers its notification inside the caller's transaction.
+// The expected-status guard and audit reason are empty here; use UpdateFindingStatus for those.
 func SetFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, status string) (from string, found bool, changed bool, notified bool, err error) {
+	from, found, changed, notified, _, err = setFindingStatusTx(ctx, tx, id, status, "", "")
+	return from, found, changed, notified, err
+}
+
+// setFindingStatusTx is the single status-transition implementation: row lock, optional
+// expected-status check, update, and notification carrying the audit reason.
+func setFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, status, expected, reason string) (from string, found bool, changed bool, notified bool, conflict bool, err error) {
 	var (
 		vulnclass, name, severity, summary string
 		taskID                             sql.NullInt64
@@ -490,19 +546,24 @@ func SetFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, status string
 FROM findings WHERE id=$1 FOR UPDATE`, id).
 		Scan(&vulnclass, &name, &severity, &summary, &taskID, &assetIDs, &from)
 	if scanErr == sql.ErrNoRows {
-		return "", false, false, false, nil
+		return "", false, false, false, false, nil
 	}
 	if scanErr != nil {
-		return "", false, false, false, scanErr
+		return "", false, false, false, false, scanErr
 	}
 	found = true
+	if expected != "" && from != expected {
+		// A stale expectation must not overwrite a newer transition, and it must not
+		// emit a status-change event either.
+		return from, true, false, false, true, nil
+	}
 	if from == status {
 		// Do not register events for unchanged status: repeated submissions and idempotent replays
 		// must not create notification noise.
-		return from, true, false, false, nil
+		return from, true, false, false, false, nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE findings SET status=$2 WHERE id=$1`, id, status); err != nil {
-		return from, true, false, false, err
+		return from, true, false, false, false, err
 	}
 	var assets []int64
 	_ = json.Unmarshal(assetIDs, &assets)
@@ -517,8 +578,9 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 		AssetIDs:   assets,
 		FromStatus: from,
 		ToStatus:   status,
+		Reason:     reason,
 	})
-	return from, true, true, notified, nil
+	return from, true, true, notified, false, nil
 }
 
 // NotificationStats holds the notification page's overview counts.

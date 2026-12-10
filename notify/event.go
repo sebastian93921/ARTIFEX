@@ -20,6 +20,9 @@ type Snapshot struct {
 	// Populated only for finding_status_changed.
 	FromStatus string `json:"from_status,omitempty"`
 	ToStatus   string `json:"to_status,omitempty"`
+	// Reason is the operator/agent justification for the change, kept in the
+	// snapshot so the transition stays auditable after the fact.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Item is one finding prepared for channel rendering.
