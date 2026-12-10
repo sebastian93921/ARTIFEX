@@ -3893,7 +3893,7 @@ export const conversations: Conversation[] = [
   {
     id: 6,
     agent_key: "chain_analyst",
-    title: "Chain analysis — #618 → #f-2 → #f-3",
+    title: "Chain analysis — #618 → #766 → #767",
     llm_profile_id: 2,
     created_at: T("2026-07-26T05:00:00Z"),
     updated_at: T("2026-07-26T05:01:00Z"),
@@ -3911,10 +3911,14 @@ export const conversations: Conversation[] = [
 
 export const conversationMessages: Record<number, Activity[]> = {
   6: [
-    { seq: 1, worker: "user", ts: T("2026-07-26T05:00:00Z"), kind: "user", summary: "Analyze the chain from finding #618 through #f-2 to #f-3. Use stored evidence only; do not probe the target." },
-    { seq: 2, worker: "chain_analyst", ts: T("2026-07-26T05:00:03Z"), kind: "thinking", summary: "Mapping link preconditions from the stored finding snapshots." },
-    { seq: 3, worker: "chain_analyst", ts: T("2026-07-26T05:00:08Z"), kind: "text", summary: "Link 1 verified — #618 supplies the initial authentication precondition. Link 2 potential — #f-2 needs a session that is not demonstrated in the stored evidence. Link 3 blocked — #f-3 depends on that missing session." },
-    { seq: 4, worker: "chain_analyst", ts: T("2026-07-26T05:00:14Z"), kind: "text", summary: "Recommended severity: High. The evidence links and unresolved preconditions are recorded in reports/chain-analysis.html." },
+    { seq: 1, worker: "user", ts: T("2026-07-26T05:00:00Z"), kind: "user", summary: "Analyze the chain from finding #618 through #766 to #767. Use stored evidence only; do not probe the target." },
+    { seq: 2, worker: "chain_analyst", ts: T("2026-07-26T05:00:03Z"), kind: "thinking", summary: "Phase: evidence pass. The snapshot contains one selected finding (#618) plus related findings #766 and #767." },
+    { seq: 3, worker: "chain_analyst", ts: T("2026-07-26T05:00:04Z"), kind: "tool_use", tool: "get_chain_analysis_context", tool_use_id: "chain-1", summary: "get_chain_analysis_context()" },
+    { seq: 4, worker: "chain_analyst", ts: T("2026-07-26T05:00:05Z"), kind: "tool_result", tool: "get_chain_analysis_context", tool_use_id: "chain-1", summary: "Loaded #618 with related findings #766 and #767." },
+    { seq: 5, worker: "chain_analyst", ts: T("2026-07-26T05:00:07Z"), kind: "tool_use", tool: "search_findings", tool_use_id: "chain-2", summary: "search_findings({\"q\": \"strsx.com\", \"limit\": 50})" },
+    { seq: 6, worker: "chain_analyst", ts: T("2026-07-26T05:00:08Z"), kind: "tool_result", tool: "search_findings", tool_use_id: "chain-2", summary: "2 matches: #618, #766." },
+    { seq: 7, worker: "chain_analyst", ts: T("2026-07-26T05:00:10Z"), kind: "text", summary: "Link 1 verified — #618 supplies the initial authentication precondition. Link 2 potential — #766 needs a session that is not demonstrated in the stored evidence. Link 3 blocked — #767 depends on that missing session." },
+    { seq: 8, worker: "chain_analyst", ts: T("2026-07-26T05:00:14Z"), kind: "text", summary: "Recommended severity: High. The evidence links and unresolved preconditions are recorded in reports/chain-analysis.html." },
   ],
   5: [
     { seq: 1, worker: "user", ts: T("2026-07-26T04:00:00Z"), kind: "user", summary: "Review the synthetic strsx.com finding" },

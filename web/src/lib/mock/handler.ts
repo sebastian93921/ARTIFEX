@@ -76,7 +76,18 @@ const mockConversationRetests: Record<number, ConversationRetest[]> = {};
 
 // Chain analyses started from a finding. The demo completes them shortly after
 // creation so the panel can show link statuses without a real model.
-const mockChainAnalyses: ChainAnalysis[] = [];
+const mockChainAnalyses: ChainAnalysis[] = [{
+  id: 1,
+  finding_id: 618,
+  conversation_id: 6,
+  finding_ids: [618, 766, 767],
+  notes: "Synthetic documentation chain analysis.",
+  status: "running",
+  result: null,
+  error: "",
+  created_at: new Date().toISOString(),
+  started_at: new Date().toISOString(),
+} as ChainAnalysis];
 let mockChainSeq = 0;
 
 // Demo workspace per conversation: the artifact card, the tree and cleanup all
