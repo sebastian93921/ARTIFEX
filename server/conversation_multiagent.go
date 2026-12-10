@@ -119,7 +119,7 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		// turn by turn, guidance drained but never answered is handed back, and no
 		// drain is possible after the call returns (orphaned streaming tool hooks).
 		tracker := &steeringTurnTracker{}
-		runCtx = agent.WithChatSteeringTurnHooks(runCtx, tracker.begin, tracker.end)
+		runCtx = agent.WithChatSteeringTurnHooks(runCtx, tracker.begin, tracker.commit, tracker.end)
 		runCtx = agent.WithChatSteeringDrains(runCtx, func(participant string) func() []string {
 			return func() []string { return s.trackedDrain(busyKey, participant, tracker) }
 		})
@@ -132,8 +132,7 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		// Drain and commit in one step, right before the model call starts: guidance
 		// accepted before this participant's first call is IN the prompt, so it
 		// never answers blind and then rewrites the same phase steered.
-		steering, ids := s.drainConversationSteeringIDs(busyKey, a.Key)
-		tracker.note(ids)
+		steering := s.trackedDrain(busyKey, a.Key, tracker)
 		if len(steering) > 0 {
 			prompt += jointSteeringSection(locale.FromContext(runCtx), steering)
 		}

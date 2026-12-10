@@ -708,3 +708,92 @@ func TestChatContinuationsRespectMaxDuration(t *testing.T) {
 		t.Fatalf("model calls = %d, want 1", provider.calls())
 	}
 }
+// TestSteeringHooksOnlyFireForMainLoopCalls covers M3: the provider stays raw, so a
+// call made directly against it (what compaction's summarizer does) never starts or
+// commits a steering turn.
+func TestSteeringHooksOnlyFireForMainLoopCalls(t *testing.T) {
+	var begins, commits, ends atomic.Int32
+	provider := &recordedProvider{reply: func(int, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return usageReply("answer", 5, 5)
+	}}
+	chat := NewChatAgent(provider, "fixture", t.TempDir(), nil, 100000)
+	chat.SetNonStreaming(func() bool { return true })
+	ctx := WithChatSteeringDrains(t.Context(), func(string) func() []string {
+		return func() []string { return nil }
+	})
+	ctx = WithChatSteeringTurnHooks(ctx, func() { begins.Add(1) }, func() { commits.Add(1) }, func() { ends.Add(1) })
+
+	if _, err := chat.Chat(ctx, "alpha", "conv-hooks", "start", 8, time.Minute, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if begins.Load() != 1 || commits.Load() != 1 || ends.Load() != 1 {
+		t.Fatalf("hooks = begin %d commit %d end %d, want 1/1/1", begins.Load(), commits.Load(), ends.Load())
+	}
+	// A summarizer-style call against the raw provider must not touch the hooks.
+	for range chat.prov.Stream(t.Context(), llm.CompletionRequest{}) {
+	}
+	if begins.Load() != 1 || commits.Load() != 1 {
+		t.Fatalf("an auxiliary provider call fired steering hooks: begin %d commit %d", begins.Load(), commits.Load())
+	}
+}
+
+// TestSteeringCallModelCommitBoundaries covers M3's commit rule directly: only a
+// fully consumed, error-free call with a live context commits.
+func TestSteeringCallModelCommitBoundaries(t *testing.T) {
+	events := func(n int, err error) iter.Seq2[llm.StreamEvent, error] {
+		return func(yield func(llm.StreamEvent, error) bool) {
+			for i := 0; i < n; i++ {
+				if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "x"}, nil) {
+					return
+				}
+			}
+			if err != nil {
+				yield(llm.StreamEvent{}, err)
+			}
+		}
+	}
+	provider := &recordedProvider{reply: func(int, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return usageReply("answer", 1, 1)
+	}}
+	for _, tc := range []struct {
+		name       string
+		stream     iter.Seq2[llm.StreamEvent, error]
+		limit      int // 0 = consume everything; >0 = stop after limit events
+		cancelCtx  bool
+		wantCommit int32
+	}{
+		{name: "clean", stream: events(2, nil), wantCommit: 1},
+		{name: "yielded error", stream: events(1, errors.New("boom")), wantCommit: 0},
+		{name: "consumer stopped early", stream: events(5, nil), limit: 1, wantCommit: 0},
+		{name: "cancelled context", stream: events(2, nil), cancelCtx: true, wantCommit: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var begins, commits atomic.Int32
+			hooks := chatSteeringTurnHooks{begin: func() { begins.Add(1) }, commit: func() { commits.Add(1) }, end: func() {}}
+			wrapped, _ := wrapSteeringModelCalls(provider, func(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+				return tc.stream
+			}, nil, hooks)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancelCtx {
+				cancel()
+			}
+			consumed := 0
+			for _, err := range wrapped(ctx, llm.CompletionRequest{}) {
+				if err != nil {
+					break
+				}
+				consumed++
+				if tc.limit > 0 && consumed >= tc.limit {
+					break
+				}
+			}
+			if begins.Load() != 1 {
+				t.Fatalf("begin = %d, want 1", begins.Load())
+			}
+			if commits.Load() != tc.wantCommit {
+				t.Fatalf("commit = %d, want %d", commits.Load(), tc.wantCommit)
+			}
+		})
+	}
+}

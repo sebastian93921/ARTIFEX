@@ -1480,3 +1480,169 @@ func TestAnsweredGuidanceNotFalselyReported(t *testing.T) {
 		t.Fatalf("answered guidance stayed queued: %v", batch)
 	}
 }
+
+// TestJointPrePromptSurvivesFirstCallFailure covers M1: guidance drained into a
+// participant's pre-call prompt must survive that call failing and reach the next
+// participant instead of being wiped by the first model-call boundary.
+func TestJointPrePromptSurvivesFirstCallFailure(t *testing.T) {
+	s, _ := newRetestServer(t)
+	for _, key := range []string{"alpha", "beta", "gamma"} {
+		mustTestAgent(t, s, key, strings.ToUpper(key[:1])+key[1:]+" Agent")
+	}
+	conv := newJointConversation(t, s, "alpha", "beta", "gamma")
+	busyKey := s.convBusyKey(conv.ID)
+	_, cancel := s.conversationRunContext(conv.ID, busyKey)
+	t.Cleanup(func() {
+		cancel(agent.AbortChatTurnFinished)
+		s.chatMu.Lock()
+		delete(s.chatCancel, busyKey)
+		delete(s.chatSteer, busyKey)
+		s.chatMu.Unlock()
+	})
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	const marker = "STEER-PRE-BETA-FAIL"
+	queued := false
+	gammaPrompt := ""
+	setRetestProvider(s, retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		call := classifyCall(t, req)
+		if call.phase == "evidence" && call.key == "alpha" && !queued {
+			queued = true
+			queueReady(t, s, busyKey, marker)
+			return textReply("EVIDENCE-FROM-alpha-evidence")
+		}
+		if call.phase == "evidence" && call.key == "beta" {
+			// Beta's first model call dies before answering its pre-call prompt, so
+			// the guidance it received must be handed back for gamma.
+			return llm.Message{}, "", llm.Usage{}, errors.New("first call failed")
+		}
+		if call.phase == "evidence" && call.key == "gamma" {
+			gammaPrompt = call.prompt
+		}
+		return textReply("EVIDENCE-FROM-" + call.key + "-" + call.phase)
+	}})
+	if err := s.runMultiAgentTurn(t.Context(), conv, "Assess", func(db.Activity) {}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gammaPrompt, marker) {
+		t.Fatalf("pre-call guidance was wiped by beta's failed first model call: %s", gammaPrompt)
+	}
+}
+
+// TestJointPrePromptReportedAfterStop covers M1 for a manual stop: guidance in the
+// participant's pre-call prompt is not answered, so it must stay reportable.
+func TestJointPrePromptReportedAfterStop(t *testing.T) {
+	s, _ := newRetestServer(t)
+	for _, key := range []string{"alpha", "beta"} {
+		mustTestAgent(t, s, key, strings.ToUpper(key[:1])+key[1:]+" Agent")
+	}
+	conv := newJointConversation(t, s, "alpha", "beta")
+	busyKey := s.convBusyKey(conv.ID)
+	runCtx, cancel := s.conversationRunContext(conv.ID, busyKey)
+	t.Cleanup(func() {
+		s.chatMu.Lock()
+		delete(s.chatCancel, busyKey)
+		delete(s.chatSteer, busyKey)
+		s.chatMu.Unlock()
+	})
+	runCtx, cancelRun := context.WithCancel(runCtx)
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	const marker = "STEER-PRE-BETA-STOP"
+	queued := false
+	provider := &streamingTurnProvider{stream: func(req llm.CompletionRequest, yield func(llm.StreamEvent, error) bool) {
+		call := classifyCall(t, req)
+		if call.phase == "evidence" && call.key == "beta" && !queued {
+			queued = true
+			cancelRun() // the operator stops while beta's first call runs
+			yield(llm.StreamEvent{}, context.Canceled)
+			return
+		}
+		if call.phase == "evidence" && call.key == "alpha" && !queued {
+			queueReady(t, s, busyKey, marker)
+		}
+		streamedText(yield, "EVIDENCE-FROM-"+call.key+"-"+call.phase)
+	}}
+	s.chatAgent = agent.NewChatAgent(provider, "test", s.m.dir, nil, 10000)
+	if err := s.runMultiAgentTurn(runCtx, conv, "Assess", func(db.Activity) {}); err == nil {
+		t.Fatal("expected the stopped turn to surface an error")
+	}
+	// Beta received the marker in its pre-call prompt but never answered it: it must
+	// still be owed to beta (not silently consumed).
+	if steeringSeenBy(s, busyKey, marker, "beta") {
+		t.Fatal("pre-call guidance was consumed by a stopped call")
+	}
+	cancel(agent.AbortChatStoppedByUser)
+}
+
+// TestConcurrentDrainAndCloseIsAtomic covers M2: a tracked drain racing closeAndTake
+// either completes (and its ids are handed back) or is rejected — never both
+// consumed and unrecorded.
+func TestConcurrentDrainAndCloseIsAtomic(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		s := &Server{chatCancel: map[string]context.CancelCauseFunc{"conv-1": func(error) {}}}
+		busyKey := "conv-1"
+		s.chatSteer = map[string]*conversationSteeringRun{busyKey: {}}
+		if !s.armConversationSteering(busyKey) {
+			t.Fatal("arm refused")
+		}
+		s.setSteeringParticipants(busyKey, []string{"alpha"})
+		queueReady(t, s, busyKey, "race me")
+		tracker := &steeringTurnTracker{}
+		start := make(chan struct{})
+		var drained []string
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			drained = s.trackedDrain(busyKey, "alpha", tracker)
+		}()
+		close(start)
+		taken := tracker.closeAndTake()
+		wg.Wait()
+		reported := s.stopConversationSteering(busyKey)
+		if len(taken) > 0 {
+			// The drain completed first: its id must be in the take, and the store
+			// must not report it as undelivered.
+			if len(drained) != 1 || len(reported) != 0 {
+				t.Fatalf("iter %d: taken=%v drained=%v reported=%v", i, taken, drained, reported)
+			}
+			continue
+		}
+		// The fence won: the drain must not have consumed anything, and the item
+		// must still be reportable.
+		if len(drained) != 0 || strings.Join(reported, ",") != "race me" {
+			t.Fatalf("iter %d: guidance consumed without being recorded (drained=%v reported=%v)", i, drained, reported)
+		}
+	}
+}
+
+// TestTrackerCommitsOnlyAnsweredCalls covers M3: only a clean model call commits.
+// An aborted turn after a steered, answered model call must not hand the id back.
+func TestTrackerCommitsOnlyAnsweredCalls(t *testing.T) {
+	s := &Server{chatCancel: map[string]context.CancelCauseFunc{"conv-1": func(error) {}}}
+	busyKey := "conv-1"
+	s.chatSteer = map[string]*conversationSteeringRun{busyKey: {}}
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha"})
+	queueReady(t, s, busyKey, "answered")
+	tracker := &steeringTurnTracker{}
+	tracker.begin()
+	if batch := s.trackedDrain(busyKey, "alpha", tracker); len(batch) != 1 {
+		t.Fatalf("drain = %v", batch)
+	}
+	tracker.begin()  // next model call receives the drained guidance
+	tracker.commit() // that call answered it
+	tracker.end()    // the run then aborts during tool execution
+	if taken := tracker.closeAndTake(); len(taken) != 0 {
+		t.Fatalf("an answered id was handed back after an abort: %v", taken)
+	}
+	if reported := s.stopConversationSteering(busyKey); len(reported) != 0 {
+		t.Fatalf("answered guidance was falsely reported undelivered: %v", reported)
+	}
+}

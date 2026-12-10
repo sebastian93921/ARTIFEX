@@ -392,48 +392,46 @@ func (s *Server) closeConversationSteeringIDs(ctx context.Context, busyKey strin
 // mid-call by hooks for the next call ("pending"), commits a turn's active ids when
 // that turn completes, and hands back only the uncommitted ones when the call ends.
 type steeringTurnTracker struct {
-	mu          sync.Mutex
-	active      []int64
-	pending     []int64
-	inCall      bool
-	betweenRuns bool
-	fenced      bool
+	mu      sync.Mutex
+	active  []int64
+	pending []int64
+	inCall  bool
+	fenced  bool
 }
 
 func (t *steeringTurnTracker) begin() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	// A new model call inside the same run means the previous turn was answered:
-	// commit its ids. A new RUN's first call keeps whatever was drained between
-	// runs (loop/seal delivery), because that is what this call receives.
-	if !t.betweenRuns {
-		t.active = nil
-	}
+	// A model call is starting: ids drained mid-call before it (Stop injection,
+	// blocked tools) are what it receives. Everything still active stays active —
+	// it has not been answered yet, so it must survive a failure here.
 	t.active = append(t.active, t.pending...)
 	t.pending = nil
 	t.inCall = true
-	t.betweenRuns = false
 }
 
-// end closes one run: a clean run commits every id it answered; a failed one keeps
-// them so the caller hands them back. Ids drained after this point (before the next
-// call) stay uncommitted until that call answers them.
-func (t *steeringTurnTracker) end(ok bool) {
+// commit marks the ids fed into the model call that just finished as answered. It
+// is called only for a clean model completion, so an aborted turn keeps them.
+func (t *steeringTurnTracker) commit() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.inCall = false
-	if ok {
-		t.active = nil
-		t.betweenRuns = true
-	}
+	t.active = nil
+	t.mu.Unlock()
 }
 
-func (t *steeringTurnTracker) note(ids []int64) {
+// end closes one run (clean or not): ids drained after this point, e.g. by the
+// continuation/seal drains, belong to the next call's active set.
+func (t *steeringTurnTracker) end() {
+	t.mu.Lock()
+	t.inCall = false
+	t.mu.Unlock()
+}
+
+// noteLocked records drained ids in the set that matches the current phase; the
+// caller holds t.mu.
+func (t *steeringTurnTracker) noteLocked(ids []int64) {
 	if len(ids) == 0 {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.inCall {
 		t.pending = append(t.pending, ids...)
 	} else {
@@ -471,22 +469,31 @@ func (t *steeringTurnTracker) closeAndTake() []int64 {
 // tracker refuses to drain (so orphaned tool goroutines cannot consume guidance
 // after the call returned), and every drained id is recorded for commit/requeue.
 func (s *Server) trackedDrain(busyKey, participant string, t *steeringTurnTracker) []string {
-	if t.fencedNow() {
+	// One critical section for fence-check, drain and recording: an orphaned tool
+	// hook either completes (and its ids are visible to closeAndTake) or is
+	// rejected after fencing. Lock order: state.mu -> tracker.mu -> chatMu.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.fenced {
 		return nil
 	}
 	texts, ids := s.drainConversationSteeringIDs(busyKey, participant)
-	t.note(ids)
+	t.noteLocked(ids)
 	return texts
 }
 
 // trackedSeal is the final drain of a participant: it closes the run's steerable
 // window only when it is still open and nobody stopped it while waiting.
 func (s *Server) trackedSeal(ctx context.Context, busyKey, participant string, t *steeringTurnTracker) []string {
-	if t.fencedNow() {
+	// Same atomic contract as trackedDrain. The seal may wait for an in-flight
+	// transcript write while holding t.mu; nothing that needs t.mu holds chatMu.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.fenced {
 		return nil
 	}
 	texts, ids := s.closeConversationSteeringIDs(ctx, busyKey, participant)
-	t.note(ids)
+	t.noteLocked(ids)
 	return texts
 }
 

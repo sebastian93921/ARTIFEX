@@ -776,7 +776,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// ends (an orphaned streaming tool goroutine) can never consume it, and so a
 	// failed or stopped call hands back exactly the ids no model turn answered.
 	tracker := &steeringTurnTracker{}
-	ctx = agent.WithChatSteeringTurnHooks(ctx, tracker.begin, tracker.end)
+	ctx = agent.WithChatSteeringTurnHooks(ctx, tracker.begin, tracker.commit, tracker.end)
 	ctx = agent.WithChatSteeringDrains(ctx, func(participant string) func() []string {
 		return func() []string { return s.trackedDrain(busyKey, participant, tracker) }
 	})
