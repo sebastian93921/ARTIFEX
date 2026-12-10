@@ -467,10 +467,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// late guidance can never extend past MaxTurns/MaxDuration or undo a veto.
 	//
 	// Budget accounting: turns accumulate across continuations (each Prompt starts
-	// the SDK turn counter at 1) and the loop stops once the turn's maxTurns is
-	// spent. Wall clock is checked against the elapsed turn time; a continuation
-	// Prompt does start a fresh SDK MaxDuration window, so this elapsed check —
-	// not the SDK — is what keeps the turn inside its budget.
+	// the SDK turn counter at 1) and the loop stops STARTING a continuation once the
+	// turn's maxTurns is spent or its wall clock is gone. Note the SDK limitation:
+	// agentcore passes immutable MaxTurns/MaxDuration into every Prompt, so a
+	// continuation that does start still receives a fresh full step/time window
+	// (until norma supports per-Prompt budget overrides). This gate bounds the
+	// number and start time of continuations; it does not shrink their window.
 	sealed := false
 	for i := 0; i < maxSteeringContinuations && steeringWired && err == nil && ctx.Err() == nil && reason == harness.ReasonCompleted; i++ {
 		if maxDuration > 0 && time.Since(started) >= maxDuration {

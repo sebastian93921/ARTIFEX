@@ -259,13 +259,18 @@ func (s *Server) cancelConversation(id int64) {
 	busyKey := s.convBusyKey(id)
 	// Closing steering and finding the cancel func are ONE critical section: a run
 	// that has not started yet still finds a closed latch, and a request accepted
-	// just before the stop is reported rather than silently dropped.
+	// just before the stop is reported rather than silently dropped. While a run
+	// exists the state stays in place — its defer owns the drain and the
+	// undelivered transcript notice.
 	s.chatMu.Lock()
-	pending := s.stopConversationSteeringLocked(busyKey)
+	undelivered := s.latchStopLocked(busyKey)
 	cancel := s.chatCancel[busyKey]
+	if cancel == nil {
+		s.deleteSteeringLocked(busyKey)
+	}
 	s.chatMu.Unlock()
-	if len(pending) > 0 {
-		log.Printf("[conv %d] %d steering message(s) undelivered at cancel", id, len(pending))
+	if undelivered > 0 && cancel != nil {
+		log.Printf("[conv %d] %d steering message(s) pending at cancel", id, undelivered)
 	}
 	if cancel != nil {
 		cancel(agent.AbortChatStoppedByUser)
@@ -429,20 +434,25 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	busyKey := s.convBusyKey(c.ID)
 	// Close the steerable window and read the cancel func under one lock: late
 	// steering gets a 409 instead of a ghost transcript row, and a stop that beats
-	// the goroutine still latches the state closed so it cannot be re-armed.
+	// the goroutine still latches the state closed so it cannot be re-armed. The
+	// run's own defer drains the state and writes the undelivered notice, so a live
+	// run must keep it; only a conversation with no run drops it outright.
 	s.chatMu.Lock()
-	pending := s.stopConversationSteeringLocked(busyKey)
+	undelivered := s.latchStopLocked(busyKey)
 	cancel := s.chatCancel[busyKey]
+	if cancel == nil {
+		s.deleteSteeringLocked(busyKey)
+	}
 	s.chatMu.Unlock()
-	if len(pending) > 0 {
-		log.Printf("[conv %d] %d steering message(s) undelivered at stop", c.ID, len(pending))
+	if undelivered > 0 && cancel != nil {
+		log.Printf("[conv %d] %d steering message(s) pending at stop", c.ID, undelivered)
 	}
 	if cancel == nil {
-		writeJSON(w, 200, map[string]any{"status": "idle", "undelivered": len(pending)}) // nothing running
+		writeJSON(w, 200, map[string]any{"status": "idle", "undelivered": undelivered}) // nothing running
 		return
 	}
 	cancel(agent.AbortChatStoppedByUser)
-	writeJSON(w, 200, map[string]any{"status": "stopping", "undelivered": len(pending)})
+	writeJSON(w, 200, map[string]any{"status": "stopping", "undelivered": undelivered})
 }
 
 // pgSendConversationMessage persists the human turn, then runs the agent in the
@@ -762,14 +772,23 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	pg := s.m.pg
 	// One live cursor per participant: a joint turn forwards guidance to later
 	// participants (and the adjudicator) without repeating guidance it already saw.
+	// Every drain records the item ids it consumed, so a model call that fails
+	// before acting on them can hand exactly those items back.
+	drained := &steeringDrainRecorder{}
 	ctx = agent.WithChatSteeringDrains(ctx, func(participant string) func() []string {
-		return func() []string { return s.drainConversationSteering(busyKey, participant) }
+		return func() []string {
+			texts, ids := s.drainConversationSteeringIDs(busyKey, participant)
+			drained.add(ids)
+			return texts
+		}
 	})
-	// The final drain runs INSIDE Chat, under its remaining budget and continuation
-	// cap: a text-only turn that stopped on MaxTurns/MaxDuration or a settlement
-	// never gets a fresh full-length agent call just to deliver late guidance.
+	// The final drain runs INSIDE Chat, under the remaining step/time budget and the
+	// continuation cap (each continuation still gets the SDK's own fresh MaxTurns /
+	// MaxDuration window, which this gate bounds from outside).
 	ctx = agent.WithChatSteeringSeal(ctx, func(participant string) []string {
-		return s.closeConversationSteering(busyKey, participant)
+		texts, ids := s.closeConversationSteeringIDs(busyKey, participant)
+		drained.add(ids)
+		return texts
 	})
 	maxTurns := s.agentMaxTurns(agentKey)
 	maxDuration := time.Duration(s.agentRunSeconds(agentKey)) * time.Second
@@ -818,6 +837,11 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		// On a manual stop ctx is cancelled; Chat already emits a clean "Stopped manually"
 		// step, so skip the raw-error entry — only surface genuine failures.
 		_, chatErr = ca.Chat(ctx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+		if chatErr != nil && ctx.Err() == nil {
+			// The call consumed guidance it could not act on: hand it back so the
+			// finalizer reports it instead of silently dropping it.
+			s.requeueConversationSteering(busyKey, agentKey, drained.take())
+		}
 	}
 	// The agent work is over: close steering before any further DB work. Anything
 	// still undelivered (a budget stop, a veto, an error) stays unmarked so the

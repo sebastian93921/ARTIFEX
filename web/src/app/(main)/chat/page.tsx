@@ -461,8 +461,12 @@ function DraftChat({
     if (!prefill) return;
     const prompt = findingChatPrompt(prefill.id, (params) => swt("interface.m3009", params));
     if (!prompt) return;
-    setInput((current) => retranslateFindingDraft(current, prefill.text, prompt));
+    // Snapshot before mutating: the updater below runs later (possibly twice in
+    // React 19) and must compare against the text it is replacing, not the new one.
+    const previousText = prefill.text;
+    if (prompt === previousText) return;
     prefill.text = prompt;
+    setInput((current) => retranslateFindingDraft(current, previousText, prompt));
   }, [swt]);
 
   const agent = agents.find((a) => a.key === agentKey);
@@ -891,7 +895,9 @@ function ChatView({
     if (stopping) return;
     setStopping(true);
     try {
-      await api.stopConversation(conv.id);
+      const stopped = await api.stopConversation(conv.id);
+      // Guidance accepted but never acted on is called out instead of vanishing.
+      if ((stopped?.undelivered ?? 0) > 0) toast.warning(swt("interface.m3010", { p0: stopped.undelivered ?? 0 }));
     } catch (e) {
       toast.error(swt("interface.m0086") + (e as Error).message);
     } finally {

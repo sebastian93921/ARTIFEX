@@ -94,7 +94,7 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		}
 		s.setSteeringParticipants(busyKey, active)
 	}
-	run := func(runCtx context.Context, a *db.Agent, prompt string) (string, []string, error) {
+	run := func(runCtx context.Context, a *db.Agent, prompt string) (string, []int64, error) {
 		if err := runCtx.Err(); err != nil {
 			return "", nil, err
 		}
@@ -115,35 +115,51 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 				budget = remaining
 			}
 		}
+		// Every drain and seal during this call records the item ids it consumed, so
+		// guidance drained mid-call (PreToolUse, Stop) by a failing streaming call is
+		// handed back instead of lost before the next phase.
+		drained := &steeringDrainRecorder{}
+		runCtx = agent.WithChatSteeringDrains(runCtx, func(participant string) func() []string {
+			return func() []string {
+				texts, ids := s.drainConversationSteeringIDs(busyKey, participant)
+				drained.add(ids)
+				return texts
+			}
+		})
 		runCtx = agent.WithChatSteeringSeal(runCtx, func(participant string) []string {
 			if finalPhase && participant == adjudicatorKey {
-				return s.closeConversationSteering(busyKey, participant)
+				texts, ids := s.closeConversationSteeringIDs(busyKey, participant)
+				drained.add(ids)
+				return texts
 			}
-			return s.drainConversationSteering(busyKey, participant)
+			texts, ids := s.drainConversationSteeringIDs(busyKey, participant)
+			drained.add(ids)
+			return texts
 		})
 		// Drain and commit in one step, right before the model call starts: guidance
 		// accepted before this participant's first call is IN the prompt, so it
 		// never answers blind and then rewrites the same phase steered.
-		steering := s.drainConversationSteering(busyKey, a.Key)
+		steering, ids := s.drainConversationSteeringIDs(busyKey, a.Key)
+		drained.add(ids)
 		if len(steering) > 0 {
 			prompt += jointSteeringSection(locale.FromContext(runCtx), steering)
 		}
 		text, err := ca.Chat(runCtx, a.Key, sessionFor(a), prompt, a.MaxTurns, budget, a.WebSearch, emit)
-		return text, steering, err
+		return text, drained.take(), err
 	}
 
 	// Phase 1 — evidence pass, in participant order.
 	evidence := make(map[string]string, len(participants))
 	var lastErr error
 	for _, a := range participants {
-		text, steering, err := run(ctx, a, evidencePrompt(lang, a, participants, msg))
+		text, drained, err := run(ctx, a, evidencePrompt(lang, a, participants, msg))
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			// The guidance this call consumed never reached a working model, so put
 			// it back for the participants that still run.
-			s.requeueConversationSteering(busyKey, a.Key, steering)
+			s.requeueConversationSteering(busyKey, a.Key, drained)
 			lastErr = err
 			reportParticipantFailure(emit, a, locale.Text(lang, "evidence pass"), err, lang)
 			continue
@@ -176,13 +192,13 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		if _, ok := evidence[a.Key]; !ok {
 			continue // already reported; the remaining agents still get to review
 		}
-		text, steering, err := run(ctx, a, reviewPrompt(lang, a, participants, evidence, msg))
+		text, drained, err := run(ctx, a, reviewPrompt(lang, a, participants, evidence, msg))
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			// Re-queue instead of losing guidance drained by the failed call.
-			s.requeueConversationSteering(busyKey, a.Key, steering)
+			s.requeueConversationSteering(busyKey, a.Key, drained)
 			reportParticipantFailure(emit, a, locale.Text(lang, "review pass"), err, lang)
 		} else {
 			reviews[a.Key] = text
@@ -206,11 +222,11 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		// save a chain conclusion.
 		adjudicationCtx = withChainAdjudication(adjudicationCtx, c.ID, adjudicator.Key)
 	}
-	if _, steering, err := run(adjudicationCtx, adjudicator, adjudicationPrompt(lang, adjudicator, participants, evidence, reviews, msg)); err != nil {
+	if _, drained, err := run(adjudicationCtx, adjudicator, adjudicationPrompt(lang, adjudicator, participants, evidence, reviews, msg)); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.requeueConversationSteering(busyKey, adjudicator.Key, steering)
+		s.requeueConversationSteering(busyKey, adjudicator.Key, drained)
 		reportParticipantFailure(emit, adjudicator, locale.Text(lang, "adjudication"), err, lang)
 		return err
 	}

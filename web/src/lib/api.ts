@@ -1147,7 +1147,7 @@ export const api = {
     get<{ detail: string }>(`/conversations/${id}/messages/${seq}`).then((r) => r.detail ?? ""),
   sendConversationMessage: (id: number, message: string, attachments?: ChatAttachment[]) =>
     post<{ status: string }>(`/conversations/${id}/messages`, { message, attachments }),
-  stopConversation: (id: number) => post<{ status: string }>(`/conversations/${id}/stop`, {}),
+  stopConversation: (id: number) => post<{ status: string; undelivered?: number }>(`/conversations/${id}/stop`, {}),
   steerConversation: (id: number, message: string) =>
     post<{ status: string; queued: number }>(`/conversations/${id}/steer`, { message }),
   // Sequential child retest queue of a chat conversation (main chat → children).
