@@ -2,6 +2,17 @@
 
 This is the translated upstream ARTEX history from baseline `160fe13`, preserving its original dates, contributors and technical history. These entries are not ARTEX releases. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.3.4] - 2026-12-10
+
+### Added
+- Finding Chat action: finding details now open a one-shot chat draft with canonical finding context, localized prompts and no automatic retest or target action.
+- Active-run steering: an icon-only Steer control and Enter shortcut deliver guidance into the current run, with bounded queues, per-model-turn commit tracking, joint-participant forwarding, sibling-tool suppression, undelivered-message notices, and English/Traditional Chinese labels. `/btw` side questions and Stop remain unchanged.
+- `update_finding_status` agent tool: update a standalone finding's triage state with required evidence, optional `expected_status` concurrency protection, notification snapshots and idempotent no-op handling. Auto is the only default binding; other agents remain opt-in.
+
+### Fixed
+- Streaming chat output now keeps the transcript pinned to the latest message while the agent is running.
+- Steering lifecycle hardening prevents admission/stop races, stale-run persistence collisions, duplicate or lost guidance, budget bypasses, false undelivered notices and duplicate assistant answers.
+
 ## Latest changes
 
 ### Added
