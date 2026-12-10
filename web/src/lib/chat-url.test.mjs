@@ -22,6 +22,14 @@ test("consuming ?finding= keeps every other chat parameter", () => {
   assert.equal(params.has("finding"), false);
 });
 
+test("an empty ?finding= is consumed too, so the URL never keeps it", () => {
+  const consumed = consumeFindingParam("?finding=");
+  assert.equal(consumed.findingId, "");
+  assert.equal(consumed.search, "");
+  // Remounting with the cleaned search cannot prefill anything.
+  assert.equal(consumeFindingParam(consumed.search).findingId, "");
+});
+
 test("a missing ?finding= never rewrites the URL", () => {
   const consumed = consumeFindingParam("?c=12");
   assert.equal(consumed.findingId, "");

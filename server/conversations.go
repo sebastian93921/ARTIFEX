@@ -257,14 +257,16 @@ type conversationDeleteItem struct {
 
 func (s *Server) cancelConversation(id int64) {
 	busyKey := s.convBusyKey(id)
-	// Close steering before cancelling: a request that lands in the teardown window
-	// must be rejected, never accepted and then dropped.
-	if pending := s.stopConversationSteering(busyKey); len(pending) > 0 {
-		log.Printf("[conv %d] %d steering message(s) undelivered at cancel", id, len(pending))
-	}
+	// Closing steering and finding the cancel func are ONE critical section: a run
+	// that has not started yet still finds a closed latch, and a request accepted
+	// just before the stop is reported rather than silently dropped.
 	s.chatMu.Lock()
+	pending := s.stopConversationSteeringLocked(busyKey)
 	cancel := s.chatCancel[busyKey]
 	s.chatMu.Unlock()
+	if len(pending) > 0 {
+		log.Printf("[conv %d] %d steering message(s) undelivered at cancel", id, len(pending))
+	}
 	if cancel != nil {
 		cancel(agent.AbortChatStoppedByUser)
 	}
@@ -425,14 +427,16 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	busyKey := s.convBusyKey(c.ID)
-	// Close the steerable window before cancelling and before any teardown DB
-	// work: late steering then gets a 409 instead of a ghost transcript row.
-	if pending := s.stopConversationSteering(busyKey); len(pending) > 0 {
-		log.Printf("[conv %d] %d steering message(s) undelivered at stop", c.ID, len(pending))
-	}
+	// Close the steerable window and read the cancel func under one lock: late
+	// steering gets a 409 instead of a ghost transcript row, and a stop that beats
+	// the goroutine still latches the state closed so it cannot be re-armed.
 	s.chatMu.Lock()
+	pending := s.stopConversationSteeringLocked(busyKey)
 	cancel := s.chatCancel[busyKey]
 	s.chatMu.Unlock()
+	if len(pending) > 0 {
+		log.Printf("[conv %d] %d steering message(s) undelivered at stop", c.ID, len(pending))
+	}
 	if cancel == nil {
 		writeJSON(w, 200, map[string]any{"status": "idle"}) // nothing running
 		return
@@ -612,15 +616,19 @@ func (s *Server) conversationRunContext(id int64, busyKey string) (context.Conte
 	ctx, cancel := context.WithCancelCause(intercept.WithConvID(s.ctx, id))
 	s.chatMu.Lock()
 	s.chatCancel[busyKey] = cancel
+	// The steering state exists from the moment the run exists, so a stop that
+	// lands before the goroutine arms it still leaves a closed latch.
+	if s.chatSteer == nil {
+		s.chatSteer = map[string]*conversationSteeringRun{}
+	}
+	s.chatSteer[busyKey] = &conversationSteeringRun{}
 	s.chatMu.Unlock()
 	return ctx, cancel
 }
 
 func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) {
-	// The run only becomes steerable here: the initiating turn is persisted and
-	// the run context is registered, so accepted guidance can neither precede the
-	// user message nor leak into a later turn.
-	s.armConversationSteering(busyKey)
+	// Steering is armed later, at the point the agent work actually starts; the
+	// state itself was created with the run context so an early stop latches it.
 	defer func() {
 		// Finalization closes steering BEFORE the run's cancellation and any
 		// post-run DB work, so nothing accepted in the teardown window is dropped.
@@ -653,6 +661,8 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				if ctx.Err() != nil {
 					finishStatus, finishReason = "stopped", locale.Text(locale.FromContext(ctx), "Retest stopped or the service shut down")
 				}
+				// Steering closes before the sealing DB write, never after it.
+				s.closeConversationSteering(busyKey)
 				s.finishRetest(r.ID, finishStatus, finishReason, locale.FromContext(ctx))
 			}()
 			if ctx.Err() != nil {
@@ -688,6 +698,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				if ctx.Err() != nil {
 					chainStatus, chainReason = "stopped", locale.Text(locale.FromContext(ctx), "Chain analysis stopped or the service shut down")
 				}
+				s.closeConversationSteering(busyKey)
 				s.finishChainAnalysis(chainID, chainStatus, chainReason, locale.FromContext(ctx))
 			}()
 			if ctx.Err() != nil {
@@ -747,6 +758,12 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	ctx = agent.WithChatSteeringDrains(ctx, func(participant string) func() []string {
 		return func() []string { return s.drainConversationSteering(busyKey, participant) }
 	})
+	// The final drain runs INSIDE Chat, under its remaining budget and continuation
+	// cap: a text-only turn that stopped on MaxTurns/MaxDuration or a settlement
+	// never gets a fresh full-length agent call just to deliver late guidance.
+	ctx = agent.WithChatSteeringSeal(ctx, func(participant string) []string {
+		return s.closeConversationSteering(busyKey, participant)
+	})
 	maxTurns := s.agentMaxTurns(agentKey)
 	maxDuration := time.Duration(s.agentRunSeconds(agentKey)) * time.Second
 	webSearch := false
@@ -766,6 +783,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	ws.Close()
 	ctx = agent.WithWorkspaceRoot(ctx, s.conversationWorkspaceDir(c.ID))
+	// Steerable only now: the initiating turn is persisted, the run context exists,
+	// retest/chain state is started, the agent resolved and the workspace is open.
+	// A stop that landed earlier already latched the state closed, so this fails.
+	if ctx.Err() != nil || !s.armConversationSteering(busyKey) {
+		return // stopped before the steerable window opened; the defers seal it
+	}
+	s.setSteeringParticipants(busyKey, []string{agentKey})
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
 			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] append activity failed: %v"), c.ID, err)
@@ -783,12 +807,11 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		// step, so skip the raw-error entry — only surface genuine failures.
 		_, chatErr = ca.Chat(ctx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
 	}
-	// The agent work is over: close steering before any further DB work. Guidance
-	// accepted in the last instant is delivered in one bounded same-session
-	// continuation rather than dropped.
-	if pending := s.closeConversationSteering(busyKey, agentKey); len(pending) > 0 && chatErr == nil && ctx.Err() == nil {
-		_, chatErr = ca.Chat(ctx, agentKey, sessionID, agent.SteeringContinuationText(pending), maxTurns, maxDuration, webSearch, emit)
-	}
+	// The agent work is over: close steering before any further DB work. Anything
+	// still undelivered (a budget stop, a veto, an error) stays unmarked so the
+	// finalizer reports it instead of pretending it was delivered. Late guidance on
+	// a clean run was already drained inside Chat under the same budget.
+	s.closeConversationSteering(busyKey)
 	if chatErr != nil {
 		finishReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)
 		chainReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)

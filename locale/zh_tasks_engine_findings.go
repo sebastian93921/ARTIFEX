@@ -291,6 +291,7 @@ func init() {
 	RegisterZH("This conversation is not running", "此對話目前沒有在執行")
 	RegisterZH("Too many steering messages are already queued", "已排隊的引導訊息過多")
 	RegisterZH("Steering message is too long", "引導訊息過長")
+	RegisterZH("\n\n── Live user steering ──\n%s", "\n\n── 即時使用者引導 ──\n%s")
 	RegisterZH("This conversation is processing the previous message; please wait", "此對話正在處理上一則訊息；請稍候")
 	RegisterZH("Attachment message", "附件訊息")
 	RegisterZH("Retest could not start", "複測無法啟動")

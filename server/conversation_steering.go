@@ -28,14 +28,60 @@ type conversationSteeringItem struct {
 // a real agent run is steerable (the initiating user turn is persisted and the
 // run context exists); closed latches once the run stops accepting, so a late
 // request is rejected instead of accepted and silently dropped.
+//
+// participants is the roster whose cursors gate delivery. A single-agent turn
+// has exactly one participant, so an item that participant consumed is done and
+// no longer counts toward the queue depth; until the roster is known, any newly
+// accepted item counts as pending.
 type conversationSteeringRun struct {
-	items  []*conversationSteeringItem
-	nextID int64
-	armed  bool
-	closed bool
+	items        []*conversationSteeringItem
+	nextID       int64
+	armed        bool
+	closed       bool
+	participants []string
 }
 
-func (r *conversationSteeringRun) unseenBy(participant string) []string {
+// delivered reports whether every participant has already received the item.
+func (r *conversationSteeringRun) delivered(item *conversationSteeringItem) bool {
+	if len(r.participants) == 0 {
+		return false
+	}
+	for _, participant := range r.participants {
+		if !item.seen[participant] {
+			return false
+		}
+	}
+	return true
+}
+
+// pendingLocked counts the messages still owed to at least one participant.
+func (r *conversationSteeringRun) pendingLocked() int {
+	pending := 0
+	for _, item := range r.items {
+		if !r.delivered(item) {
+			pending++
+		}
+	}
+	return pending
+}
+
+// pruneLocked drops items every participant already received, keeping the queue
+// depth a measure of outstanding guidance rather than of the turn's history.
+func (r *conversationSteeringRun) pruneLocked() {
+	kept := r.items[:0]
+	for _, item := range r.items {
+		if r.delivered(item) {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	for i := len(kept); i < len(r.items); i++ {
+		r.items[i] = nil
+	}
+	r.items = kept
+}
+
+func (r *conversationSteeringRun) takeBatch(participant string) []string {
 	var batch []string
 	for _, item := range r.items {
 		if item.seen[participant] {
@@ -44,19 +90,25 @@ func (r *conversationSteeringRun) unseenBy(participant string) []string {
 		item.seen[participant] = true
 		batch = append(batch, item.text)
 	}
+	r.pruneLocked()
 	return batch
 }
 
-// armConversationSteering opens the steerable window for a run. It is called once
-// the initiating user turn is persisted and the run context is registered, so an
-// accepted steering row can never precede that turn in the transcript.
-func (s *Server) armConversationSteering(busyKey string) {
+// armConversationSteering opens the steerable window for a run. The state is
+// created with the run context, so arming only flips the flag on that existing
+// state: a stop or delete that latched it closed first can never be undone here.
+func (s *Server) armConversationSteering(busyKey string) bool {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
-	if s.chatSteer == nil {
-		s.chatSteer = map[string]*conversationSteeringRun{}
+	run := s.chatSteer[busyKey]
+	if run == nil || run.closed {
+		return false
 	}
-	s.chatSteer[busyKey] = &conversationSteeringRun{armed: true}
+	if s.chatCancel[busyKey] == nil { // the run is already gone
+		return false
+	}
+	run.armed = true
+	return true
 }
 
 func (s *Server) queueConversationSteering(busyKey, msg string) (int, error) {
@@ -66,12 +118,12 @@ func (s *Server) queueConversationSteering(busyKey, msg string) (int, error) {
 	if run == nil || !run.armed || run.closed {
 		return 0, locale.Errorf("This conversation is not running")
 	}
-	if len(run.items) >= maxConversationSteeringQueue {
+	if run.pendingLocked() >= maxConversationSteeringQueue {
 		return 0, locale.Errorf("Too many steering messages are already queued")
 	}
 	run.nextID++
 	run.items = append(run.items, &conversationSteeringItem{id: run.nextID, text: msg, seen: map[string]bool{}})
-	return len(run.items), nil
+	return run.pendingLocked(), nil
 }
 
 // drainConversationSteering returns, as one batch, every accepted message the
@@ -84,7 +136,7 @@ func (s *Server) drainConversationSteering(busyKey, participant string) []string
 	if run == nil || participant == "" {
 		return nil
 	}
-	return run.unseenBy(participant)
+	return run.takeBatch(participant)
 }
 
 // closeConversationSteering latches the run closed and hands back the messages
@@ -107,7 +159,7 @@ func (s *Server) closeConversationSteering(busyKey string, final ...string) []st
 		if participant == "" {
 			continue
 		}
-		pending = run.unseenBy(participant)
+		pending = run.takeBatch(participant)
 		if len(pending) > 0 {
 			return pending
 		}
@@ -115,12 +167,11 @@ func (s *Server) closeConversationSteering(busyKey string, final ...string) []st
 	return nil
 }
 
-// stopConversationSteering closes the run and drops its state atomically with the
-// acceptance check, so a stop never races a request into "accepted but gone". It
-// reports guidance no participant received.
-func (s *Server) stopConversationSteering(busyKey string) []string {
-	s.chatMu.Lock()
-	defer s.chatMu.Unlock()
+// stopConversationSteering closes the run and clears its state atomically with
+// the acceptance check, so a stop never races a request into "accepted but gone".
+// It reports guidance no participant received. The caller holds chatMu, which is
+// what makes "close" and "find the cancel func" one decision.
+func (s *Server) stopConversationSteeringLocked(busyKey string) []string {
 	run := s.chatSteer[busyKey]
 	if run == nil {
 		return nil
@@ -136,12 +187,21 @@ func (s *Server) stopConversationSteering(busyKey string) []string {
 	return pending
 }
 
-// releaseConversationSteering drops a finished run's state. Callers that already
-// hold chatMu must delete the map entry directly.
-func (s *Server) releaseConversationSteering(busyKey string) {
+func (s *Server) stopConversationSteering(busyKey string) []string {
 	s.chatMu.Lock()
-	delete(s.chatSteer, busyKey)
-	s.chatMu.Unlock()
+	defer s.chatMu.Unlock()
+	return s.stopConversationSteeringLocked(busyKey)
+}
+
+// setSteeringParticipants records the roster whose cursors gate delivery, so
+// queue depth counts outstanding guidance instead of the turn's whole history.
+func (s *Server) setSteeringParticipants(busyKey string, participants []string) {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	if run := s.chatSteer[busyKey]; run != nil {
+		run.participants = participants
+		run.pruneLocked()
+	}
 }
 
 func (s *Server) pgSteerConversation(w http.ResponseWriter, r *http.Request) {

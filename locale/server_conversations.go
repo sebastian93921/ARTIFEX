@@ -18,6 +18,7 @@ func init() {
 	Register("This conversation is not running", "This conversation is not running")
 	Register("Too many steering messages are already queued", "Too many steering messages are already queued")
 	Register("Steering message is too long", "Steering message is too long")
+	Register("\n\n── Live user steering ──\n%s", "\n\n── Live user steering ──\n%s")
 	Register("Attachment message", "Attachment message")
 	Register("Retest could not start", "Retest could not start")
 	Register("Failed to read retest status; start a new retest", "Failed to read retest status; start a new retest")

@@ -440,12 +440,15 @@ function DraftChat({
   React.useEffect(() => {
     const url = new URL(window.location.href);
     const consumed = consumeFindingParam(url.search);
+    if (consumed.search !== url.search) {
+      // Even an empty ?finding= is stripped, so the URL cannot re-prefill later.
+      url.search = consumed.search;
+      window.history.replaceState(null, "", url);
+    }
     if (!consumed.findingId) return;
-    url.search = consumed.search;
-    window.history.replaceState(null, "", url);
-    const prompt = findingChatPrompt(consumed.findingId);
+    const prompt = findingChatPrompt(consumed.findingId, (params) => swt("interface.m3009", params));
     if (prompt) setInput(prompt);
-  }, []);
+  }, [swt]);
 
   const agent = agents.find((a) => a.key === agentKey);
   // Mentioned agents turn the draft into a joint conversation; the first mention

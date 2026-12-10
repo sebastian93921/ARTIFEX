@@ -65,6 +65,16 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		deadline = time.Now().Add(total)
 	}
 
+	busyKey := s.convBusyKey(c.ID)
+	keys := make([]string, 0, len(participants))
+	for _, a := range participants {
+		keys = append(keys, a.Key)
+	}
+	s.setSteeringParticipants(busyKey, keys)
+
+	// The adjudicator is the last actor and therefore the only participant whose
+	// final drain closes the turn's steerable window.
+	adjudicatorKey := ""
 	run := func(runCtx context.Context, a *db.Agent, prompt string) (string, error) {
 		if err := runCtx.Err(); err != nil {
 			return "", err
@@ -85,6 +95,18 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 			if budget <= 0 || remaining < budget {
 				budget = remaining
 			}
+		}
+		runCtx = agent.WithChatSteeringSeal(runCtx, func(participant string) []string {
+			if participant == adjudicatorKey {
+				return s.closeConversationSteering(busyKey, participant)
+			}
+			return s.drainConversationSteering(busyKey, participant)
+		})
+		// Drain and commit in one step, right before the model call starts: guidance
+		// accepted before this participant's first call is IN the prompt, so it
+		// never answers blind and then rewrites the same phase steered.
+		if batch := s.drainConversationSteering(busyKey, a.Key); len(batch) > 0 {
+			prompt += jointSteeringSection(locale.FromContext(runCtx), batch)
 		}
 		return ca.Chat(runCtx, a.Key, sessionFor(a), prompt, a.MaxTurns, budget, a.WebSearch, emit)
 	}
@@ -140,6 +162,7 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 			}
 		}
 	}
+	adjudicatorKey = adjudicator.Key
 	adjudicationCtx := ctx
 	if adjudicator.Key == db.FindingRetestAgentKey {
 		// Mark the retester's adjudication phase: the only joint phase allowed to
@@ -158,19 +181,21 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		reportParticipantFailure(emit, adjudicator, locale.Text(lang, "adjudication"), err, lang)
 		return err
 	}
-	// The adjudication is the last actor of the turn: close steering and hand the
-	// adjudicator anything it never saw, so live guidance accepted while another
-	// participant was running still reaches the agent that decides the outcome.
-	if pending := s.closeConversationSteering(s.convBusyKey(c.ID), adjudicator.Key); len(pending) > 0 && ctx.Err() == nil {
-		if _, err := run(adjudicationCtx, adjudicator, agent.SteeringContinuationText(pending)); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			reportParticipantFailure(emit, adjudicator, locale.Text(lang, "adjudication"), err, lang)
-			return err
-		}
-	}
+	// The adjudicator's Chat already ran the turn's final drain under its own
+	// budget. Close here so a completion that ended on budget/veto cannot leave the
+	// window open; anything undelivered stays unmarked and is reported upstream.
+	s.closeConversationSteering(busyKey)
 	return nil
+}
+
+// jointSteeringSection appends guidance the participant accepted before its first
+// model call, so a joint pass never answers blind and then writes a second,
+// steered answer for the same phase.
+func jointSteeringSection(lang locale.Lang, steering []string) string {
+	if len(steering) == 0 {
+		return ""
+	}
+	return locale.Text(lang, "\n\n── Live user steering ──\n%s", strings.Join(steering, "\n"))
 }
 
 // loadChatParticipants resolves the thread's participant keys to agent rows.

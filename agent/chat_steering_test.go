@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/guard"
 )
 
 // steeringQueue is the test stand-in for the server-side per-participant cursor:
@@ -324,5 +326,192 @@ func TestChatSteeringPreservesInnerHooks(t *testing.T) {
 	}
 	if len(q.msgs) != 1 {
 		t.Fatal("cancelled hooks drained the queue")
+	}
+}
+
+// streamProvider drives the streaming path; script returns one turn's events.
+type streamProvider struct {
+	mu     sync.Mutex
+	call   int
+	script func(call int, yield func(llm.StreamEvent, error) bool) bool
+}
+
+func (p *streamProvider) Next(yield func(llm.StreamEvent, error) bool) bool {
+	p.mu.Lock()
+	p.call++
+	call := p.call
+	p.mu.Unlock()
+	return p.script(call, yield)
+}
+
+func (p *streamProvider) calls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.call
+}
+
+func (p *streamProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		p.Next(yield)
+	}
+}
+
+func (p *streamProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return llm.Message{}, "", llm.Usage{}, errors.New("streaming test expects Stream")
+}
+
+// TestChatSealDeliversLateGuidanceWithinBudget is the positive control for the
+// in-Chat final drain: on a clean completion the seal runs once and its guidance
+// is delivered as one more same-session continuation.
+func TestChatSealDeliversLateGuidanceWithinBudget(t *testing.T) {
+	seals := 0
+	provider := &recordedProvider{reply: func(call int, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return textReply(fmt.Sprintf("answer %d", call))
+	}}
+	ctx := WithChatSteeringDrains(t.Context(), func(string) func() []string {
+		return func() []string { return nil }
+	})
+	ctx = WithChatSteeringSeal(ctx, func(string) []string {
+		seals++
+		return []string{"sealed guidance"}
+	})
+	chat := NewChatAgent(provider, "fixture", t.TempDir(), nil, 100000)
+	chat.SetNonStreaming(func() bool { return true })
+
+	text, err := chat.Chat(ctx, "alpha", "conv-seal", "start", 8, time.Minute, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seals != 1 {
+		t.Fatalf("seal calls = %d, want 1", seals)
+	}
+	if provider.calls() != 2 {
+		t.Fatalf("model calls = %d, want 2 (initial + sealed continuation)", provider.calls())
+	}
+	if !strings.Contains(text, "answer 2") {
+		t.Fatalf("final text = %q, want the continuation answer", text)
+	}
+	if !requestContains(provider.request(2), "sealed guidance") {
+		t.Fatal("sealed guidance never reached the model")
+	}
+}
+
+// TestChatSealSkippedWhenBudgetStopsTheRun proves the final drain cannot extend a
+// turn that already stopped on MaxTurns.
+func TestChatSealSkippedWhenBudgetStopsTheRun(t *testing.T) {
+	dir := t.TempDir()
+	seals := 0
+	provider := &recordedProvider{reply: func(call int, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		if call == 1 {
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+				bashReply("budget-tool", "echo ran > budget.txt"),
+			}}, "tool_use", llm.Usage{}, nil
+		}
+		return textReply("should not happen")
+	}}
+	ctx := WithChatSteeringDrains(t.Context(), func(string) func() []string {
+		return func() []string { return nil }
+	})
+	ctx = WithChatSteeringSeal(ctx, func(string) []string {
+		seals++
+		return []string{"must not be delivered"}
+	})
+	chat := NewChatAgent(provider, "fixture", dir, nil, 100000)
+	chat.SetNonStreaming(func() bool { return true })
+
+	if _, err := chat.Chat(ctx, "alpha", "conv-budget", "start", 1, time.Minute, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if seals != 0 {
+		t.Fatalf("seal ran %d time(s) after a budget stop", seals)
+	}
+	if requestContains(provider.request(provider.calls()), "must not be delivered") {
+		t.Fatal("a post-budget continuation delivered sealed guidance")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sessions", "conv-budget", "budget.txt")); err != nil {
+		t.Fatalf("the budgeted tool turn did not run: %v", err)
+	}
+}
+
+// TestChatSealSkippedWhenTheRunFails proves a failed run never runs the final
+// drain: guidance it could not deliver stays reportable.
+func TestChatSealSkippedWhenTheRunFails(t *testing.T) {
+	seals := 0
+	provider := &recordedProvider{reply: func(int, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return llm.Message{}, "", llm.Usage{}, errors.New("model exploded")
+	}}
+	ctx := WithChatSteeringDrains(t.Context(), func(string) func() []string {
+		return func() []string { return nil }
+	})
+	ctx = WithChatSteeringSeal(ctx, func(string) []string {
+		seals++
+		return []string{"must not be delivered"}
+	})
+	chat := NewChatAgent(provider, "fixture", t.TempDir(), nil, 100000)
+	chat.SetNonStreaming(func() bool { return true })
+	chat.SetGuard(guard.New())
+
+	if _, err := chat.Chat(ctx, "alpha", "conv-veto", "start", 8, time.Minute, false, nil); err == nil {
+		t.Fatal("expected the model error to surface")
+	}
+	if seals != 0 {
+		t.Fatalf("seal ran %d time(s) on a failed run", seals)
+	}
+}
+
+// TestChatSteeringWithGuardAndStreaming covers the streaming path with a real
+// guard attached: steering still blocks the first tool, and the guard wrapper
+// keeps working when no steering is pending.
+func TestChatSteeringWithGuardAndStreaming(t *testing.T) {
+	const sessionID = "conv-stream"
+	q := &steeringQueue{}
+	q.add("stop and report")
+	dir := t.TempDir()
+	provider := &streamProvider{script: func(call int, yield func(llm.StreamEvent, error) bool) bool {
+		switch call {
+		case 1:
+			if !yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "s1", ToolName: "Bash"}, nil) {
+				return false
+			}
+			if !yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo streamed > stream.txt"}`}, nil) {
+				return false
+			}
+			yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "tool_use"}, nil)
+			yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+			return true
+		default:
+			if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "done"}, nil) {
+				return false
+			}
+			yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil)
+			yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+			return true
+		}
+	}}
+	chat := NewChatAgent(provider, "fixture", dir, nil, 100000)
+	chat.SetGuard(guard.New())
+
+	var results []db.Activity
+	if _, err := chat.Chat(steeringCtx(t, q), "alpha", sessionID, "probe", 8, time.Minute, false, func(a db.Activity) {
+		if a.Kind == "tool_result" {
+			results = append(results, a)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sessions", sessionID, "stream.txt")); !os.IsNotExist(err) {
+		t.Fatalf("streamed tool ran despite live steering (err=%v)", err)
+	}
+	blocked := false
+	for _, a := range results {
+		if strings.Contains(a.Detail, "not executed") {
+			blocked = true
+		}
+	}
+	if !blocked {
+		t.Fatalf("streamed tool was not blocked by steering: %+v", results)
+	}
+	if provider.calls() < 2 {
+		t.Fatalf("model calls = %d, want the steering continuation to run", provider.calls())
 	}
 }

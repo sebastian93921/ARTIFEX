@@ -7,12 +7,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sebastianmkk/artifex/db"
-	"github.com/sebastianmkk/artifex/intercept"
-	"github.com/sebastianmkk/artifex/sidequestion"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/sebastianmkk/artifex/db"
+	"github.com/sebastianmkk/artifex/intercept"
+	"github.com/sebastianmkk/artifex/sidequestion"
 )
 
 // captureRun drives one agent turn-to-completion over Session.Prompt and emits a
@@ -135,8 +135,13 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		case harness.KindUsage:
 			// live cumulative token usage (per model turn). Emitted as a non-rendered
 			// "usage" activity carrying only the token fields; the UI uses the latest
-			// one for a running session's live token count. Don't flush() here — the
-			// buffered final-answer text must stay for the KindResult de-dup.
+			// one for a running session's live token count. The buffer is kept for the
+			// KindResult de-dup, EXCEPT after live steering cut a text-only answer
+			// short: that answer is a finished message of its own, and gluing it to the
+			// continuation's text would emit both as one duplicated bubble.
+			if st := chatSteeringStateFrom(ctx); st != nil && st.takeStopped() {
+				flush()
+			}
 			if ev.Usage != nil {
 				u := *ev.Usage
 				lastUsage = &u

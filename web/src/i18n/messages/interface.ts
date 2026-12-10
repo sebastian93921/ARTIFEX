@@ -3004,6 +3004,7 @@ export const en = {
   "m3006": "Chat",
   "m3007": "Steer",
   "m3008": "Send guidance to the active response without stopping it",
+  "m3009": "Review finding #{p0}: summarize its severity, evidence and remediation. Do not start a retest or probe the target.",
 };
 
 // Traditional Chinese catalog. Same keys as en; missing keys fall back to en at flatten time.
@@ -6012,4 +6013,5 @@ export const zh: Record<keyof typeof en, string> = {
   "m3006": "聊天",
   "m3007": "調整方向",
   "m3008": "在不停止目前回應的情況下送出指引",
+  "m3009": "檢視發現 #{p0}：總結其嚴重程度、證據與修補建議。請勿啟動複測或探測目標。",
 };
