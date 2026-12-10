@@ -457,6 +457,7 @@ func (s *Server) releaseQueuedRun(busyKey string) {
 	s.chatMu.Lock()
 	delete(s.chatCancel, busyKey)
 	delete(s.chatBusy, busyKey)
+	delete(s.chatSteer, busyKey)
 	s.chatMu.Unlock()
 }
 

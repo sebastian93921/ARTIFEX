@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sebastianmkk/artifex/agent"
 	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/locale"
 )
@@ -156,6 +157,18 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		}
 		reportParticipantFailure(emit, adjudicator, locale.Text(lang, "adjudication"), err, lang)
 		return err
+	}
+	// The adjudication is the last actor of the turn: close steering and hand the
+	// adjudicator anything it never saw, so live guidance accepted while another
+	// participant was running still reaches the agent that decides the outcome.
+	if pending := s.closeConversationSteering(s.convBusyKey(c.ID), adjudicator.Key); len(pending) > 0 && ctx.Err() == nil {
+		if _, err := run(adjudicationCtx, adjudicator, agent.SteeringContinuationText(pending)); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			reportParticipantFailure(emit, adjudicator, locale.Text(lang, "adjudication"), err, lang)
+			return err
+		}
 	}
 	return nil
 }

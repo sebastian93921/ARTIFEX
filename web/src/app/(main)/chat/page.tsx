@@ -77,7 +77,8 @@ import {
 } from "@/lib/chat-mentions";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { findingChatPrompt } from "@/lib/finding-chat";
-import { shouldSteerOnSubmit } from "@/lib/chat-steering";
+import { consumeFindingParam, withoutChatParams } from "@/lib/chat-url";
+import { restoreSteeringDraft, shouldSteerOnSubmit } from "@/lib/chat-steering";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
@@ -434,9 +435,15 @@ function DraftChat({
     if (!agentKey && agents.some((a) => a.key === "auto")) setAgentKey("auto");
   }, [agentKey, agents]);
   // A finding's Chat action only pre-fills the draft; nothing runs until Send.
+  // The parameter is consumed once and removed from the URL, so selecting or
+  // starting another conversation never re-prefills it.
   React.useEffect(() => {
-    const findingId = new URLSearchParams(window.location.search).get("finding");
-    const prompt = findingChatPrompt(findingId ?? "");
+    const url = new URL(window.location.href);
+    const consumed = consumeFindingParam(url.search);
+    if (!consumed.findingId) return;
+    url.search = consumed.search;
+    window.history.replaceState(null, "", url);
+    const prompt = findingChatPrompt(consumed.findingId);
     if (prompt) setInput(prompt);
   }, []);
 
@@ -852,7 +859,8 @@ function ChatView({
       await api.steerConversation(conv.id, msg);
     } catch (e) {
       toast.error(swt("interface.m0078") + (e as Error).message);
-      setInput(msg);
+      // Keep whatever the user typed while the request was in flight.
+      setInput((current) => restoreSteeringDraft(current, msg));
     } finally {
       setSteering(false);
     }
@@ -1242,7 +1250,7 @@ export default function ChatPage() {
   const selectConversation = React.useCallback((id: number | null) => {
     if (id !== selectedId) {
       const url = new URL(window.location.href);
-      url.searchParams.delete("approval");
+      url.search = withoutChatParams(url.search, ["approval", "finding"]);
       setSourceRequested(false);
       window.history.replaceState(null, "", url);
     }

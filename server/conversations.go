@@ -257,6 +257,11 @@ type conversationDeleteItem struct {
 
 func (s *Server) cancelConversation(id int64) {
 	busyKey := s.convBusyKey(id)
+	// Close steering before cancelling: a request that lands in the teardown window
+	// must be rejected, never accepted and then dropped.
+	if pending := s.stopConversationSteering(busyKey); len(pending) > 0 {
+		log.Printf("[conv %d] %d steering message(s) undelivered at cancel", id, len(pending))
+	}
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]
 	s.chatMu.Unlock()
@@ -420,6 +425,11 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	busyKey := s.convBusyKey(c.ID)
+	// Close the steerable window before cancelling and before any teardown DB
+	// work: late steering then gets a 409 instead of a ghost transcript row.
+	if pending := s.stopConversationSteering(busyKey); len(pending) > 0 {
+		log.Printf("[conv %d] %d steering message(s) undelivered at stop", c.ID, len(pending))
+	}
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]
 	s.chatMu.Unlock()
@@ -607,12 +617,20 @@ func (s *Server) conversationRunContext(id int64, busyKey string) (context.Conte
 }
 
 func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelCauseFunc, c *db.Conversation, msg, busyKey string) {
+	// The run only becomes steerable here: the initiating turn is persisted and
+	// the run context is registered, so accepted guidance can neither precede the
+	// user message nor leak into a later turn.
+	s.armConversationSteering(busyKey)
 	defer func() {
+		// Finalization closes steering BEFORE the run's cancellation and any
+		// post-run DB work, so nothing accepted in the teardown window is dropped.
+		if pending := s.stopConversationSteering(busyKey); len(pending) > 0 {
+			log.Printf("[conv %d] %d steering message(s) undelivered when the run ended", c.ID, len(pending))
+		}
 		cancel(agent.AbortChatTurnFinished)
 		s.chatMu.Lock()
 		delete(s.chatBusy, busyKey)
 		delete(s.chatCancel, busyKey)
-		delete(s.chatSteer, busyKey)
 		s.chatMu.Unlock()
 	}()
 	// Only the first turn executes a historical retest. Follow-up conversation
@@ -724,7 +742,11 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		return
 	}
 	pg := s.m.pg
-	ctx = agent.WithChatSteeringDrain(ctx, func() (string, bool) { return s.drainConversationSteering(busyKey) })
+	// One live cursor per participant: a joint turn forwards guidance to later
+	// participants (and the adjudicator) without repeating guidance it already saw.
+	ctx = agent.WithChatSteeringDrains(ctx, func(participant string) func() []string {
+		return func() []string { return s.drainConversationSteering(busyKey, participant) }
+	})
 	maxTurns := s.agentMaxTurns(agentKey)
 	maxDuration := time.Duration(s.agentRunSeconds(agentKey)) * time.Second
 	webSearch := false
@@ -760,6 +782,12 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		// On a manual stop ctx is cancelled; Chat already emits a clean "Stopped manually"
 		// step, so skip the raw-error entry — only surface genuine failures.
 		_, chatErr = ca.Chat(ctx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+	}
+	// The agent work is over: close steering before any further DB work. Guidance
+	// accepted in the last instant is delivered in one bounded same-session
+	// continuation rather than dropped.
+	if pending := s.closeConversationSteering(busyKey, agentKey); len(pending) > 0 && chatErr == nil && ctx.Err() == nil {
+		_, chatErr = ca.Chat(ctx, agentKey, sessionID, agent.SteeringContinuationText(pending), maxTurns, maxDuration, webSearch, emit)
 	}
 	if chatErr != nil {
 		finishReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)

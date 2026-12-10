@@ -36,6 +36,9 @@ func (s *Server) admitConversationRun(busyKey string) bool {
 		s.chatBusy = map[string]bool{}
 	}
 	s.chatBusy[busyKey] = true
+	// A claim starts a fresh run: any steering state left by an interrupted turn
+	// must never reach the new one.
+	delete(s.chatSteer, busyKey)
 	return true
 }
 
@@ -45,6 +48,9 @@ func (s *Server) releaseConversationRun(busyKey string) {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	delete(s.chatBusy, busyKey)
+	// Admission was taken but the turn never started: drop the steerable window
+	// with it so no accepted guidance (and no armed state) survives.
+	delete(s.chatSteer, busyKey)
 }
 
 // beginConversationCleaning claims exclusive cleanup access to one conversation.

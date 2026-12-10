@@ -27,6 +27,7 @@ import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
+import { stableFindingId } from "@/lib/finding-chat";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus, Severity } from "@/lib/types";
 
@@ -179,7 +180,7 @@ function FindingDetailInner() {
                 <CardHeader className="flex flex-row items-center justify-between">
                   <CardTitle className="text-sm">{swt("interface.m0360")}</CardTitle>
                     <Button asChild size="sm" variant="outline">
-                    <Link href={`/chat?finding=${encodeURIComponent(id)}`}>
+                    <Link href={`/chat?finding=${encodeURIComponent(stableFindingId(finding))}`}>
                       <MessageSquareIcon data-icon="inline-start" />
                       {swt("interface.m3006")}
                     </Link>

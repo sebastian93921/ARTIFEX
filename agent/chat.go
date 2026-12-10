@@ -3,8 +3,11 @@ package agent
 import (
 	"context"
 	"github.com/sebastianmkk/artifex/locale"
+	"iter"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/norma/agentcore"
@@ -24,30 +27,123 @@ import (
 // a PURE ASSISTANT — base tools are the SDK DefaultTools (Bash/Read/Write/Edit/
 // LS/Glob/Grep) plus whatever skills/MCP the key is made visible; NO pentest
 // graph/task context is injected (that stays exclusive to MainAgent).
-type chatSteeringDrainKey struct{}
+// maxSteeringContinuations bounds the same-session follow-up turns used to
+// deliver steering that arrived after the harness stopped firing Stop hooks.
+const maxSteeringContinuations = 2
 
-func WithChatSteeringDrain(ctx context.Context, drain func() (string, bool)) context.Context {
-	return context.WithValue(ctx, chatSteeringDrainKey{}, drain)
+type chatSteeringDrainsKey struct{}
+
+// WithChatSteeringDrains attaches the batch steering drains for one turn. The
+// factory receives the agent key driving the call, so a joint turn keeps one
+// live cursor per participant: a participant reads only guidance it has not
+// received yet, and later participants still see guidance an earlier one used.
+//
+// Each drain returns every message currently pending for that participant as one
+// batch, or nil when there is none.
+func WithChatSteeringDrains(ctx context.Context, drains func(participant string) func() []string) context.Context {
+	return context.WithValue(ctx, chatSteeringDrainsKey{}, drains)
 }
 
-func chatSteeringDrainFrom(ctx context.Context) func() (string, bool) {
-	drain, _ := ctx.Value(chatSteeringDrainKey{}).(func() (string, bool))
-	return drain
+func chatSteeringDrainsFrom(ctx context.Context) func(string) func() []string {
+	drains, _ := ctx.Value(chatSteeringDrainsKey{}).(func(string) func() []string)
+	return drains
+}
+
+// chatSteeringState is the per-run tool-turn state. Once steering is delivered
+// inside a model turn, the remaining tool calls of that SAME turn are skipped so
+// the model acts on the guidance before touching anything else; the flag clears
+// when the next model call starts (see chatSteeringProvider).
+type chatSteeringState struct {
+	mu      sync.Mutex
+	blocked bool
+}
+
+func (st *chatSteeringState) reset() {
+	st.mu.Lock()
+	st.blocked = false
+	st.mu.Unlock()
+}
+
+// take atomically decides what a tool call in the current model turn may do:
+// skip because a sibling already consumed the steering, deliver a fresh batch,
+// or run normally. Holding the state lock across the drain is what makes the
+// decision race-free when the harness runs sibling tools concurrently.
+func (st *chatSteeringState) take(drain func() []string) (skip bool, batch []string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.blocked {
+		return true, nil
+	}
+	batch = drain()
+	if len(batch) > 0 {
+		st.blocked = true
+	}
+	return false, batch
+}
+
+// chatSteeringProvider resets the tool-turn steering state at the start of every
+// model call, so guidance consumed on one model turn never suppresses the tools
+// of the next.
+type chatSteeringProvider struct {
+	llm.Provider
+	reset func()
+}
+
+func (p chatSteeringProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	p.reset()
+	return p.Provider.Stream(ctx, req)
+}
+
+func (p chatSteeringProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.reset()
+	return p.Provider.Complete(ctx, req)
 }
 
 type chatSteeringHooks struct {
 	inner harness.HookRunner
-	drain func() (string, bool)
+	drain func() []string
+	state *chatSteeringState
 }
 
-func chatSteeringText(msg string) string {
-	return "[Live user steering]\n" + msg + "\nAdjust your next action using this new guidance. Do not restart or repeat completed work."
+// SteeringContinuationText renders accepted steering as the input of a bounded
+// same-session continuation turn.
+func SteeringContinuationText(msgs []string) string {
+	return chatSteeringText(msgs)
 }
+
+func chatSteeringText(msgs []string) string {
+	var b strings.Builder
+	b.WriteString("[Live user steering]\n")
+	for i, msg := range msgs {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(msg)
+	}
+	b.WriteString("\nAdjust your next action using this new guidance. Do not restart or repeat completed work.")
+	return b.String()
+}
+
+// chatSteeringSkipText replaces a sibling tool call's result once guidance was
+// already delivered in this model turn.
+const chatSteeringSkipText = "Skipped: live user steering was already delivered in this turn. Act on that guidance before calling more tools."
 
 func (h chatSteeringHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if msg, ok := h.drain(); ok {
-		return true, chatSteeringText(msg) + "\nThe interrupted tool call was not executed.", nil
+	// A cancelled run must not consume guidance it can no longer act on.
+	if ctx.Err() != nil || h.drain == nil || h.state == nil {
+		return h.delegate(ctx, name, input)
 	}
+	skip, batch := h.state.take(h.drain)
+	if skip {
+		return true, chatSteeringSkipText, nil
+	}
+	if len(batch) > 0 {
+		return true, chatSteeringText(batch) + "\nThe interrupted tool call was not executed.", nil
+	}
+	return h.delegate(ctx, name, input)
+}
+
+func (h chatSteeringHooks) delegate(ctx context.Context, name string, input []byte) (bool, string, []byte) {
 	if h.inner != nil {
 		return h.inner.PreToolUse(ctx, name, input)
 	}
@@ -61,13 +157,21 @@ func (h chatSteeringHooks) PostToolUse(ctx context.Context, name string, input, 
 }
 
 func (h chatSteeringHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []string, string) {
-	if msg, ok := h.drain(); ok {
-		return false, []string{chatSteeringText(msg)}, ""
-	}
+	// The inner hook runs first and keeps its veto: a prevented continuation must
+	// not be overridden by delivering steering.
+	var prevent bool
+	var blocking []string
+	var message string
 	if h.inner != nil {
-		return h.inner.Stop(ctx, messages)
+		prevent, blocking, message = h.inner.Stop(ctx, messages)
 	}
-	return false, nil, ""
+	if prevent || ctx.Err() != nil || h.drain == nil {
+		return prevent, blocking, message
+	}
+	if batch := h.drain(); len(batch) > 0 {
+		blocking = append(blocking, chatSteeringText(batch))
+	}
+	return false, blocking, message
 }
 
 type ChatAgent struct {
@@ -253,11 +357,22 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		NonStreaming: c.nonStreaming(), // Non-streaming profiles use Provider.Complete.
 		MaxTokens:    c.maxTokens(),    // 0 omits the limit and uses the server default.
 	}
+	steeringState := &chatSteeringState{}
+	drains := chatSteeringDrainsFrom(ctx)
+	drain := func() []string { return nil }
+	if drains != nil {
+		drain = drains(agentKey)
+		if drain == nil {
+			drain = func() []string { return nil }
+		}
+	}
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()
 	}
-	if drain := chatSteeringDrainFrom(ctx); drain != nil {
-		opts.Hooks = chatSteeringHooks{inner: opts.Hooks, drain: drain}
+	if drains != nil {
+		opts.Hooks = chatSteeringHooks{inner: opts.Hooks, drain: drain, state: steeringState}
+		// Reset the tool-turn suppression at the next model call.
+		opts.Provider = chatSteeringProvider{Provider: c.prov, reset: steeringState.reset}
 	}
 	if c.tx != nil { // persist raw human↔AI conversation; one accumulating file per thread
 		opts.Transcript = c.tx
@@ -276,11 +391,27 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// re-unlock skill-gated MCPs from prior Skill() calls in the reloaded history so
 	// revealed tools stay callable across the fresh session.
 	seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
-	text, _, err := captureRunSession(ctx, s, message, func(r db.Activity) {
+	text, reason, err := captureRunSession(ctx, s, message, func(r db.Activity) {
 		if emit != nil {
 			r.Worker = agentKey
 			emit(r)
 		}
 	})
+	// Guidance accepted after a Stop-triggered continuation is invisible to the
+	// harness (it suppresses further Stop hooks until a tool turn), so it is
+	// delivered here in bounded same-session continuations instead of being
+	// dropped. Never runs after a budget stop, an error or a cancellation.
+	for i := 0; i < maxSteeringContinuations && err == nil && ctx.Err() == nil && reason == harness.ReasonCompleted; i++ {
+		batch := drain()
+		if len(batch) == 0 {
+			break
+		}
+		text, reason, err = captureRunSession(ctx, s, SteeringContinuationText(batch), func(r db.Activity) {
+			if emit != nil {
+				r.Worker = agentKey
+				emit(r)
+			}
+		})
+	}
 	return text, err
 }
