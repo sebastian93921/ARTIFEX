@@ -614,22 +614,23 @@ function assetRef(id: number): FindingAsset {
 // ── Findings ─────────────────────────────────────────────────────────────────
 export const findings: Finding[] = [
   {
-    id: "f-1",
-    assets: [assetRef(18)],
-    vulnclass: "SQL Injection",
-    get name() { return swt("interface.m2454"); },
+    id: "618",
+    finding_id: "618",
+    assets: [{ id: "strsx-demo", type: "app", label: "https://strsx.com" }],
+    vulnclass: "Demo review",
+    get name() { return "Demo: Authentication review for strsx.com"; },
     set name(value: string) { Object.defineProperty(this, "name", { value, writable: true, enumerable: true, configurable: true }); },
     severity: "high",
     status: "pending",
-    get report() { return swt("interface.m2455"); },
+    get report() { return "Synthetic documentation example only — not a vulnerability assessment result."; },
     set report(value: string) { Object.defineProperty(this, "report", { value, writable: true, enumerable: true, configurable: true }); },
-    get summary() { return swt("interface.m2456"); },
+    get summary() { return "Synthetic demo: authentication configuration review for strsx.com."; },
     set summary(value: string) { Object.defineProperty(this, "summary", { value, writable: true, enumerable: true, configurable: true }); },
-    get evidence() { return swt("interface.m2457"); },
+    get evidence() { return "No live evidence or production data is shown in this documentation example."; },
     set evidence(value: string) { Object.defineProperty(this, "evidence", { value, writable: true, enumerable: true, configurable: true }); },
     intent_id: "i-2",
     task_id: "t-acme-web",
-    get task_description() { return swt("interface.m2458"); },
+    get task_description() { return "strsx.com demo"; },
     set task_description(value: string) { Object.defineProperty(this, "task_description", { value, writable: true, enumerable: true, configurable: true }); },
     ts: T("2026-07-26T01:20:00Z"),
   },
@@ -3233,8 +3234,8 @@ export const llmProfiles: LLMProfile[] = [
     context_window_k: 1000,
     thinking_type: "enabled",
     reasoning_effort: "high",
-    is_default: true,
-    priority: 0,
+    is_default: false,
+    priority: 10,
     pool_exclude: false,
     // Anthropic has a fixed field name, so max_tokens_field is always empty.
     max_tokens: 0,
@@ -3242,18 +3243,18 @@ export const llmProfiles: LLMProfile[] = [
   },
   {
     id: "2",
-    name: "DeepSeek V4",
+    name: "DeepSeek v4.1 Flash",
     format: "openai",
     base_url: "https://api.deepseek.com",
-    model: "deepseek-v4-flash",
+    model: "deepseek-v4.1-flash",
     api_key_hint: "…9c11",
     rate_per_second: 0,
     rate_per_minute: 60,
     context_window_k: 128,
     thinking_type: "",
     reasoning_effort: "",
-    is_default: false,
-    priority: 10,
+    is_default: true,
+    priority: 0,
     pool_exclude: false,
     // OpenAI reasoning models use max_completion_tokens.
     max_tokens: 8192,
@@ -3263,20 +3264,21 @@ export const llmProfiles: LLMProfile[] = [
 
 export const llmConfig = {
   configured: true,
-  provider: "anthropic",
-  model: "claude-opus-4-8",
-  base_url: "",
+  provider: "openai",
+  model: "deepseek-v4.1-flash",
+  base_url: "https://api.deepseek.com",
   proxy: "",
   key_set: true,
   rate_per_second: 0,
-  rate_per_minute: 0,
-  context_window_k: 1000,
-  thinking_type: "enabled",
-  reasoning_effort: "high",
+  rate_per_minute: 60,
+  context_window_k: 128,
+  thinking_type: "",
+  reasoning_effort: "",
 };
 
 // ── Agents ───────────────────────────────────────────────────────────────────
 export const agents: Agent[] = [
+  { id: "1000", key: "auto", name: "Auto", role: "assistant", builtin: false, enabled: true, description: "General-purpose platform agent", max_turns: 0, mcp_count: 0, skill_count: 0, tool_count: 1 },
   {
     id: "1002",
     key: "chain_analyst",
@@ -3518,6 +3520,26 @@ export const missingSkills: MissingSkill[] = [
 // ── Tools ────────────────────────────────────────────────────────────────────
 export const tools: Tool[] = [
   {
+    key: "update_finding_status",
+    system: true,
+    description: "Update a finding's triage status with required evidence and optional expected_status concurrency protection.",
+    schema: {
+      type: "object",
+      properties: {
+        finding_id: { type: "integer", description: "Standalone findings-table finding ID" },
+        status: { type: "string", description: "New triage status" },
+        reason: { type: "string", description: "Required justification and evidence" },
+        expected_status: { type: "string", description: "Optional current status guard" },
+      },
+      required: ["finding_id", "status", "reason"],
+    },
+    agents: ["auto"],
+    enabled: true,
+    kind: "builtin",
+    calls: 0,
+  },
+
+  {
     key: "bash",
     system: true,
     get description() { return swt("interface.m2700"); },
@@ -3619,8 +3641,8 @@ export const llmPool: LLMPoolStatus = {
       name: "Claude Opus 4.8",
       model: "claude-opus-4-8",
       format: "anthropic",
-      priority: 0,
-      active: true,
+      priority: 10,
+      active: false,
       excluded: false,
       state: "ok",
       fails: 0,
@@ -3629,18 +3651,16 @@ export const llmPool: LLMPoolStatus = {
     },
     {
       profile_id: "2",
-      name: "DeepSeek V4",
-      model: "deepseek-v4-flash",
+      name: "DeepSeek v4.1 Flash",
+      model: "deepseek-v4.1-flash",
       format: "openai",
-      priority: 10,
-      active: false,
+      priority: 0,
+      active: true,
       excluded: false,
-      state: "tripped",
+      state: "ok",
       fails: 0,
-      trips: 1,
-      cooldown_secs: 42,
-      last_error: "openai: status 402: insufficient balance",
-      last_at: T("2026-07-26T00:10:00Z"),
+      trips: 0,
+      cooldown_secs: 0,
     },
   ],
 };
@@ -3844,7 +3864,7 @@ export const conversations: Conversation[] = [
   {
     id: 1,
     agent_key: "mainagent",
-    get title() { return swt("interface.m2720"); },
+    get title() { return "strsx.com demo: steering and finding chat"; },
     set title(value: string) { Object.defineProperty(this, "title", { value, writable: true, enumerable: true, configurable: true }); },
     llm_profile_id: 1,
     pinned: true,
@@ -3862,6 +3882,23 @@ export const conversations: Conversation[] = [
     updated_at: T("2026-07-24T17:20:00Z"),
   },
   {
+    id: 5,
+    agent_key: "retester",
+    title: "strsx.com demo: active steering",
+    parent_conversation_id: 1,
+    llm_profile_id: 1,
+    created_at: T("2026-07-26T04:00:00Z"),
+    updated_at: T("2026-07-26T04:00:00Z"),
+  },
+  {
+    id: 6,
+    agent_key: "chain_analyst",
+    title: "Chain analysis — #618 → #f-2 → #f-3",
+    llm_profile_id: 2,
+    created_at: T("2026-07-26T05:00:00Z"),
+    updated_at: T("2026-07-26T05:01:00Z"),
+  },
+  {
     id: 3,
     agent_key: "mainagent",
     get title() { return swt("interface.m2722"); },
@@ -3873,6 +3910,17 @@ export const conversations: Conversation[] = [
 ];
 
 export const conversationMessages: Record<number, Activity[]> = {
+  6: [
+    { seq: 1, worker: "user", ts: T("2026-07-26T05:00:00Z"), kind: "user", summary: "Analyze the chain from finding #618 through #f-2 to #f-3. Use stored evidence only; do not probe the target." },
+    { seq: 2, worker: "chain_analyst", ts: T("2026-07-26T05:00:03Z"), kind: "thinking", summary: "Mapping link preconditions from the stored finding snapshots." },
+    { seq: 3, worker: "chain_analyst", ts: T("2026-07-26T05:00:08Z"), kind: "text", summary: "Link 1 verified — #618 supplies the initial authentication precondition. Link 2 potential — #f-2 needs a session that is not demonstrated in the stored evidence. Link 3 blocked — #f-3 depends on that missing session." },
+    { seq: 4, worker: "chain_analyst", ts: T("2026-07-26T05:00:14Z"), kind: "text", summary: "Recommended severity: High. The evidence links and unresolved preconditions are recorded in reports/chain-analysis.html." },
+  ],
+  5: [
+    { seq: 1, worker: "user", ts: T("2026-07-26T04:00:00Z"), kind: "user", summary: "Review the synthetic strsx.com finding" },
+    { seq: 2, worker: "retester", ts: T("2026-07-26T04:00:02Z"), kind: "thinking", summary: "Checking the demo evidence" },
+    { seq: 3, worker: "retester", ts: T("2026-07-26T04:00:04Z"), kind: "text", summary: "Streaming demo: checking the synthetic strsx.com finding evidence…" },
+  ],
   1: [
     { seq: 1, worker: "user", ts: T("2026-07-25T10:00:00Z"), kind: "user", get summary() { return swt("interface.m2723"); },
     set summary(value: string) { Object.defineProperty(this, "summary", { value, writable: true, enumerable: true, configurable: true }); } },

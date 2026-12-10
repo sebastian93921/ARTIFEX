@@ -32,17 +32,23 @@ ARTIFEX 設計成可以完全喺你自己嘅硬件上運行。任何 OpenAI/Anth
 
 ## 截圖
 
-截圖來自本分支的英文版構建，取自一個實際運行中的安裝；任務相關畫面展示的是對操作者自有網站的示範評估，儀表盤僅顯示彙總數字。
+截圖來自本分支的英文版構建，解析度為 1920×1080。任務相關畫面展示的是示範評估；finding 與聊天範例僅使用合成的 `strsx.com` 資料，不包含真實證據或憑證。
 
-| 儀表盤 | 任務列表 |
-| :---: | :---: |
-| ![儀表盤](screenshots/dashboard.png) | ![任務列表](screenshots/tasks.png) |
-| 任務詳情 — 會話 | 探索路徑 |
-| ![任務會話](screenshots/sessions.png) | ![探索圖](screenshots/graph.png) |
-| 發現 | LLM |
-| ![發現](screenshots/findings.png) | ![LLM](screenshots/llm.png) |
-| 瀏覽器 MCP | 瀏覽器引擎 |
-| ![瀏覽器 MCP](screenshots/mcp.png) | ![瀏覽器引擎](screenshots/settings.png) |
+**儀表盤**
+
+![儀表盤](screenshots/dashboard.png)
+
+**發現**
+
+![發現](screenshots/findings.png)
+
+**鏈式分析**
+
+![鏈式分析：已驗證、可能與受阻的鏈接](screenshots/chain-analysis.png)
+
+**探索圖**
+
+![探索圖](screenshots/graph.png)
 
 ---
 

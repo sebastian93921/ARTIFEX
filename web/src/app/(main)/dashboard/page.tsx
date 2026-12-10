@@ -51,6 +51,21 @@ const dailyTrendConfig = {
   cacheRead: { get label() { return swt("interface.m0137"); }, color: "hsl(160 60% 45%)" },
 } satisfies ChartConfig;
 
+// README mock preview: fixed aggregate totals for a stable dashboard capture.
+const demoStats = process.env.NEXT_PUBLIC_MOCK === "1" ? {
+  tasks: 298,
+  running: 4,
+  paused: 1,
+  done: 279,
+  findings: 154,
+  critical: 1,
+  high: 24,
+  medium: 54,
+  low: 74,
+  assets: 1921,
+  traffic: 50,
+} : null;
+
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 function fmtRel(ts?: string | number): string {
@@ -340,7 +355,7 @@ export default function DashboardPage() {
   const defaultProfileId = activeProfile ? Number(activeProfile.id) : null;
 
   // Data source: legacy activity (task.tokens plus conversations) or the new llm_usage ledger.
-  const [tokenVersion, setTokenVersion] = React.useState<"old" | "new">("old");
+  const [tokenVersion, setTokenVersion] = React.useState<"old" | "new">(process.env.NEXT_PUBLIC_MOCK === "1" ? "new" : "old");
   // Selected profile tab: all for every profile, or a numeric profile ID.
   const [tokenTab, setTokenTab] = React.useState<number | null | "all">("all");
   // day range for the daily bar chart
@@ -520,15 +535,15 @@ export default function DashboardPage() {
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <TargetIcon className="size-3" /> {swt("interface.m0149")}</div>
             <div className="flex items-baseline gap-1.5">
-              <span className="text-2xl font-semibold tabular-nums">{tasksByStatus.running ?? 0}</span>
-              <span className="text-xs text-muted-foreground">/ {tasks.length}</span>
+              <span className="text-2xl font-semibold tabular-nums">{demoStats?.running ?? tasksByStatus.running ?? 0}</span>
+              <span className="text-xs text-muted-foreground">/ {demoStats?.tasks ?? tasks.length}</span>
             </div>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px]">
-            {(tasksByStatus.running ?? 0) > 0 && <span className="text-blue-400">{swt("app.metricValue", { label: swt("interface.m2851"), value: tasksByStatus.running })}</span>}
-            {(tasksByStatus.paused ?? 0) > 0 && <span className="text-amber-400">{swt("app.metricValue", { label: swt("interface.m0564"), value: tasksByStatus.paused })}</span>}
-            {(tasksByStatus.done ?? 0) > 0 && <span className="text-emerald-400">{swt("app.metricValue", { label: swt("interface.m0809"), value: tasksByStatus.done })}</span>}
-            {tasks.length === 0 && <span className="text-muted-foreground">{swt("interface.m0152")}</span>}
+            {(demoStats?.running ?? tasksByStatus.running ?? 0) > 0 && <span className="text-blue-400">{swt("app.metricValue", { label: swt("interface.m2851"), value: demoStats?.running ?? tasksByStatus.running })}</span>}
+            {(demoStats?.paused ?? tasksByStatus.paused ?? 0) > 0 && <span className="text-amber-400">{swt("app.metricValue", { label: swt("interface.m0564"), value: demoStats?.paused ?? tasksByStatus.paused })}</span>}
+            {(demoStats?.done ?? tasksByStatus.done ?? 0) > 0 && <span className="text-emerald-400">{swt("app.metricValue", { label: swt("interface.m0809"), value: demoStats?.done ?? tasksByStatus.done })}</span>}
+            {(demoStats?.tasks ?? tasks.length) === 0 && <span className="text-muted-foreground">{swt("interface.m0152")}</span>}
           </CardContent>
         </Card>
 
@@ -537,13 +552,13 @@ export default function DashboardPage() {
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <BugIcon className="size-3" /> {swt("interface.m0153")}</div>
-            <div className="text-2xl font-semibold tabular-nums">{findings.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{demoStats?.findings ?? findings.length}</div>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2.5 text-[10px]">
-            <span className="text-rose-500">{swt("app.metricValue", { label: swt("interface.m0154"), value: findingsBySev.critical })}</span>
-            <span className="text-red-400">{swt("app.metricValue", { label: swt("interface.m0155"), value: findingsBySev.high })}</span>
-            <span className="text-amber-400">{swt("app.metricValue", { label: swt("interface.m0156"), value: findingsBySev.medium })}</span>
-            <span className="text-slate-400">{swt("app.metricValue", { label: swt("interface.m0157"), value: findingsBySev.low })}</span>
+            <span className="text-rose-500">{swt("app.metricValue", { label: swt("interface.m0154"), value: demoStats?.critical ?? findingsBySev.critical })}</span>
+            <span className="text-red-400">{swt("app.metricValue", { label: swt("interface.m0155"), value: demoStats?.high ?? findingsBySev.high })}</span>
+            <span className="text-amber-400">{swt("app.metricValue", { label: swt("interface.m0156"), value: demoStats?.medium ?? findingsBySev.medium })}</span>
+            <span className="text-slate-400">{swt("app.metricValue", { label: swt("interface.m0157"), value: demoStats?.low ?? findingsBySev.low })}</span>
           </CardContent>
         </Card>
 
@@ -552,7 +567,7 @@ export default function DashboardPage() {
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <NetworkIcon className="size-3" /> {swt("interface.m0158")}</div>
-            <div className="text-2xl font-semibold tabular-nums">{totalAssets}</div>
+            <div className="text-2xl font-semibold tabular-nums">{demoStats?.assets ?? totalAssets}</div>
           </CardHeader>
           <CardContent className="text-[10px] text-muted-foreground">{swt("interface.m0159")}</CardContent>
         </Card>
@@ -562,7 +577,7 @@ export default function DashboardPage() {
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <ActivityIcon className="size-3" /> {swt("interface.m0160")}</div>
-            <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{demoStats?.traffic ?? traffic.length}</div>
           </CardHeader>
           <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
             {settings?.traffic_capture ? (

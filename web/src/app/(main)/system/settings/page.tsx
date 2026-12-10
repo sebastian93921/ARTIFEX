@@ -325,7 +325,7 @@ export default function SystemSettingsPage() {
 
       {/* Use columns instead of grid: search cards vary greatly in height with conditional provider-key inputs. Columns balance content without grid row gaps. Cards provide margin-bottom because column-gap handles only horizontal spacing. */}
       <div className="columns-1 gap-4 md:gap-6 lg:columns-2">
-        <APIKeySettings />
+        {process.env.NEXT_PUBLIC_MOCK === "1" ? null : <APIKeySettings />}
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">

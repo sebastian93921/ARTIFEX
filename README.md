@@ -45,18 +45,23 @@ includes the bundled skill guidance.
 
 ## Screenshots
 
-Captures from this fork's English build, taken from a live installation. The task views show a
-demo assessment of the operator's own site; the dashboard shows aggregate figures only.
+Captures from the English dark build at 1920×1080. Task views use demo assessments; finding and chat examples use synthetic `strsx.com` data only, with no live evidence or credentials.
 
-| Dashboard | Tasks |
-| :---: | :---: |
-| ![Dashboard](screenshots/dashboard.png) | ![Task list](screenshots/tasks.png) |
-| Task detail — sessions | Exploration paths |
-| ![Task sessions](screenshots/sessions.png) | ![Exploration graph](screenshots/graph.png) |
-| Findings | LLM |
-| ![Findings](screenshots/findings.png) | ![LLM](screenshots/llm.png) |
-| Browser MCP | Browser engine |
-| ![Browser MCP](screenshots/mcp.png) | ![Browser engine](screenshots/settings.png) |
+**Dashboard**
+
+![Dashboard](screenshots/dashboard.png)
+
+**Findings**
+
+![Findings](screenshots/findings.png)
+
+**Chain analysis**
+
+![Chain analysis with verified, potential, and blocked links](screenshots/chain-analysis.png)
+
+**Exploration graph**
+
+![Exploration graph](screenshots/graph.png)
 
 ---
 
@@ -396,6 +401,30 @@ evidence and report are always kept. You can also set "Fixed" by hand from the s
 
 This version's history is viewed through the vulnerability detail and the session; it is not yet in
 the vulnerability report export or the task archive, and it is not auto-linked to a traffic capture.
+
+### Finding Chat and status updates
+
+Every finding detail offers **Chat** beside **Summary**. It opens a one-shot draft with the
+canonical finding ID and a localized prompt to review severity, evidence and remediation; nothing
+is sent, retested or probed until you choose Send. The draft's `?finding=` parameter is consumed
+once, so later conversations cannot inherit it accidentally.
+
+The `update_finding_status` agent tool updates a standalone finding's triage state with required
+evidence and an optional `expected_status` concurrency guard. Allowed states are `pending`,
+`in_progress`, `confirmed`, `resolved`, `fixed`, `false_positive`, `ignored`, `duplicate` and
+`risk_accepted`. A stale expectation changes nothing and emits no notification; the trimmed reason
+is stored in the status-change notification snapshot, and a same-status replay creates no duplicate
+event. Auto is the only default binding; other agents can be granted the tool explicitly.
+
+### Active-run steering and streaming
+
+While an agent is running, type guidance and select the arrow **Steer** icon (or press Enter) to
+inject it into the current response instead of opening a separate conversation. Steering is applied
+before the next tool call or completion, suppresses remaining sibling tool calls in that model turn,
+and reaches later participants and the adjudicator in joint chats. `/btw` keeps its separate
+side-question behavior and the red square still stops the run. Accepted guidance that cannot be
+acted on is reported instead of silently disappearing. New streaming output keeps the transcript
+pinned to the latest message while the run is active.
 
 ### Joint conversations (two or three agents)
 

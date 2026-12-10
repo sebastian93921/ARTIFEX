@@ -53,7 +53,23 @@ const mockLLMRecords = cloneDemoFixture(D.llmRecords);
 const mockTaskTemplates = cloneDemoFixture(D.taskTemplates);
 const mockTaskCategories = cloneDemoFixture(D.taskCategories);
 const mockConversations = cloneDemoFixture(D.conversations);
-const mockRetests: FindingRetest[] = [];
+const mockRetests: FindingRetest[] = [{
+  id: 2,
+  finding_id: 2,
+  conversation_id: 5,
+  status: "running",
+  notes: "Synthetic running demo",
+  created_at: new Date().toISOString(),
+  started_at: new Date().toISOString(),
+} as FindingRetest, {
+  id: 3,
+  finding_id: 618,
+  conversation_id: 6,
+  status: "running",
+  notes: "Synthetic finding-chat demo",
+  created_at: new Date().toISOString(),
+  started_at: new Date().toISOString(),
+} as FindingRetest];
 const mockRetestMessages: Record<number, Activity[]> = {};
 // Sequential child retest queues keyed by parent conversation id (chat page).
 const mockConversationRetests: Record<number, ConversationRetest[]> = {};
@@ -77,12 +93,16 @@ const mockWorkspaceFiles = new Map<number, MockWorkspaceEntry[]>();
 
 function mockWorkspaceTree(conversationID: number): MockWorkspaceEntry[] {
   let entries = mockWorkspaceFiles.get(conversationID);
+  if (conversationID === 6 && entries && !entries.some((entry) => entry.path === "reports/chain-analysis.html")) {
+    entries = undefined;
+  }
   if (!entries) {
     const now = Date.now();
+    const reportPath = conversationID === 6 ? "reports/chain-analysis.html" : "reports/report.html";
     entries = [
       { name: "notes.md", path: "notes.md", dir: false, size: 312, mtime: now, preview: "text" },
       { name: "reports", path: "reports", dir: true, size: 0, mtime: now },
-      { name: "report.html", path: "reports/report.html", dir: false, size: 4821, mtime: now, preview: "html" },
+      { name: reportPath.split("/").pop() ?? "report.html", path: reportPath, dir: false, size: conversationID === 6 ? 6120 : 4821, mtime: now, preview: "html" },
       { name: "uploads", path: "uploads", dir: true, size: 0, mtime: now },
     ];
     mockWorkspaceFiles.set(conversationID, entries);
@@ -117,7 +137,8 @@ function mockWorkspace(conversationID: number, dir: string) {
 }
 
 function mockArtifacts(conversationID: number): ConversationArtifact[] {
-  const report = mockWorkspaceTree(conversationID).find((entry) => entry.path === "reports/report.html");
+  const reportPath = conversationID === 6 ? "reports/chain-analysis.html" : "reports/report.html";
+  const report = mockWorkspaceTree(conversationID).find((entry) => entry.path === reportPath);
   if (!report) return [];
   return [
     {
@@ -127,7 +148,7 @@ function mockArtifacts(conversationID: number): ConversationArtifact[] {
       name: report.name,
       size: report.size,
       mime: "text/html",
-      title: "Demo assessment report",
+      title: conversationID === 6 ? "Chain analysis report" : "Demo assessment report",
       created_at: new Date(report.mtime).toISOString(),
       updated_at: new Date(report.mtime).toISOString(),
       preview: "html",
@@ -148,7 +169,7 @@ function seedMockConversationRetests(conversationID: number): ConversationRetest
   const secondChild = firstChild + 1;
   for (const [id, title] of [
     [firstChild, "Retest demo · SQL injection"],
-    [secondChild, "Retest demo · access control"],
+    [secondChild, "strsx.com demo: active steering"],
   ] as const) {
     mockConversations.unshift({
       id,
@@ -169,6 +190,11 @@ function seedMockConversationRetests(conversationID: number): ConversationRetest
       summary: swt("interface.m2916"),
       detail: swt("interface.m2916"),
     },
+  ];
+  mockRetestMessages[secondChild] = [
+    { seq: 1, worker: "user", ts: now, kind: "user", summary: "Review the synthetic strsx.com finding" },
+    { seq: 2, worker: "retester", ts: now, kind: "thinking", summary: "Checking the demo evidence" },
+    { seq: 3, worker: "retester", ts: now, kind: "text", summary: "Streaming demo: checking the synthetic strsx.com finding evidence…" },
   ];
   items = [
     {
@@ -215,6 +241,7 @@ function seedMockConversationRetests(conversationID: number): ConversationRetest
     },
   ];
   mockConversationRetests[conversationID] = items;
+  mockRetests.push(...items.map((item) => ({ ...item, finding_id: item.id, conversation_id: item.conversation_id ?? null }) as FindingRetest));
   return items;
 }
 
@@ -349,7 +376,7 @@ function mockParticipants(value: unknown): string[] | undefined {
 function advanceMockRetests() {
   for (const retest of mockRetests) {
     if (retest.status !== "running" || retest.conversation_id == null) continue;
-    if (Date.now() - Date.parse(retest.created_at) < 15000) continue;
+    if (Date.now() - Date.parse(retest.created_at) < 3600000) continue;
     retest.status = "completed";
     retest.verdict = "inconclusive";
     retest.summary = swt("interface.m2771");
@@ -1774,36 +1801,45 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       by_profile: [
         {
           profile_name: "default",
-          calls: 60,
-          tasks: 4,
-          input_tokens: 1570000,
-          output_tokens: 110000,
-          cache_read_tokens: 1120000,
-          cache_write_tokens: 140000,
+          calls: 1860,
+          tasks: 298,
+          input_tokens: 1156500000,
+          output_tokens: 20400000,
+          cache_read_tokens: 814800000,
+          cache_write_tokens: 0,
         },
       ],
       daily: [
-        {
-          profile_name: "default",
-          date: "2026-08-18",
-          input_tokens: 520000,
-          output_tokens: 38000,
-          cache_read_tokens: 370000,
-        },
-        {
-          profile_name: "default",
-          date: "2026-08-19",
-          input_tokens: 640000,
-          output_tokens: 45000,
-          cache_read_tokens: 460000,
-        },
-        {
-          profile_name: "default",
-          date: "2026-08-20",
-          input_tokens: 410000,
-          output_tokens: 27000,
-          cache_read_tokens: 290000,
-        },
+        {"profile_name":"default","date":"2026-11-11","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-12","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-13","input_tokens":40578947,"output_tokens":715789,"cache_read_tokens":28589474},
+        {"profile_name":"default","date":"2026-11-14","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-15","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-16","input_tokens":40578947,"output_tokens":715789,"cache_read_tokens":28589474},
+        {"profile_name":"default","date":"2026-11-17","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-18","input_tokens":60868421,"output_tokens":1073684,"cache_read_tokens":42884211},
+        {"profile_name":"default","date":"2026-11-19","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-20","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-21","input_tokens":40578947,"output_tokens":715789,"cache_read_tokens":28589474},
+        {"profile_name":"default","date":"2026-11-22","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-23","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-24","input_tokens":81157895,"output_tokens":1431579,"cache_read_tokens":57178947},
+        {"profile_name":"default","date":"2026-11-25","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-26","input_tokens":40578947,"output_tokens":715789,"cache_read_tokens":28589474},
+        {"profile_name":"default","date":"2026-11-27","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-28","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-11-29","input_tokens":60868421,"output_tokens":1073684,"cache_read_tokens":42884211},
+        {"profile_name":"default","date":"2026-11-30","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-12-01","input_tokens":40578947,"output_tokens":715789,"cache_read_tokens":28589474},
+        {"profile_name":"default","date":"2026-12-02","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-12-03","input_tokens":101447368,"output_tokens":1789474,"cache_read_tokens":71473684},
+        {"profile_name":"default","date":"2026-12-04","input_tokens":121736842,"output_tokens":2147368,"cache_read_tokens":85768421},
+        {"profile_name":"default","date":"2026-12-05","input_tokens":81157895,"output_tokens":1431579,"cache_read_tokens":57178947},
+        {"profile_name":"default","date":"2026-12-06","input_tokens":60868421,"output_tokens":1073684,"cache_read_tokens":42884211},
+        {"profile_name":"default","date":"2026-12-07","input_tokens":40578947,"output_tokens":715789,"cache_read_tokens":28589474},
+        {"profile_name":"default","date":"2026-12-08","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-12-09","input_tokens":20289474,"output_tokens":357895,"cache_read_tokens":14294737},
+        {"profile_name":"default","date":"2026-12-10","input_tokens":20289469,"output_tokens":357908,"cache_read_tokens":14294743},
       ],
     };
 
@@ -2372,7 +2408,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     );
     return {
       ...f,
-      finding_id: f.id,
+      finding_id: f.finding_id ?? f.id,
       traffic_count: mockTrafficCount(f.id),
       ...(inherited ? { inherited: true, source_task_id: f.task_id } : {}),
     };
@@ -2383,7 +2419,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const withFid = (f: (typeof mockFindings)[number]) => ({
       ...f,
       report: undefined,
-      finding_id: f.id,
+      finding_id: f.finding_id ?? f.id,
       traffic_count: mockTrafficCount(f.id),
     });
     if (task) {
@@ -2564,7 +2600,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { rendered: String(b.template ?? "").replace(/\{\{\.(\w+)\}\}/g, "«$1»") };
   if (seg[0] === "agents" && seg[2] === "visibility" && m === "GET") return D.agentDetail(seg[1]).visibility;
 
-  // ── conversations ──
+  if (path === "/api-keys" && m === "GET") return { keys: [] };
+
+  // ── conversations (chat) ──
   if (path === "/conversations" && m === "GET") {
     sortMockConversations();
     return {
