@@ -24,11 +24,13 @@ import (
 // successful persist path (invisible until its transcript row exists).
 func queueReady(t *testing.T, s *Server, busyKey, msg string) int {
 	t.Helper()
-	queued, id, err := s.queueConversationSteering(busyKey, msg)
+	queued, ticket, err := s.queueConversationSteering(busyKey, msg)
 	if err != nil {
 		t.Fatalf("queue steering: %v", err)
 	}
-	s.readyConversationSteering(busyKey, id)
+	if !s.readyConversationSteering(busyKey, ticket) {
+		t.Fatalf("ready steering refused for %s", busyKey)
+	}
 	return queued
 }
 
@@ -256,10 +258,10 @@ func TestConversationSteeringCloseHandsBackLeftovers(t *testing.T) {
 	if batch := s.drainConversationSteering(busyKey, "beta"); strings.Join(batch, ",") != "one,two" {
 		t.Fatalf("a later participant missed guidance: %v", batch)
 	}
-	if pending := s.closeConversationSteering(busyKey, "adjudicator"); strings.Join(pending, ",") != "one,two" {
+	if pending := s.closeConversationSteering(context.Background(), busyKey, "adjudicator"); strings.Join(pending, ",") != "one,two" {
 		t.Fatalf("close did not hand back the adjudicator's unseen guidance: %v", pending)
 	}
-	if pending := s.closeConversationSteering(busyKey, "adjudicator"); len(pending) != 0 {
+	if pending := s.closeConversationSteering(context.Background(), busyKey, "adjudicator"); len(pending) != 0 {
 		t.Fatalf("close is not idempotent: %v", pending)
 	}
 	if _, _, err := s.queueConversationSteering(busyKey, "after close"); err == nil {
@@ -275,7 +277,7 @@ func TestConversationSteeringCloseHandsBackLeftovers(t *testing.T) {
 		t.Fatal("arm refused")
 	}
 	queueReady(t, s, failedKey, "undelivered")
-	if pending := s.closeConversationSteering(failedKey); len(pending) != 0 {
+	if pending := s.closeConversationSteering(context.Background(), failedKey); len(pending) != 0 {
 		t.Fatalf("close without a participant must not claim delivery: %v", pending)
 	}
 	if reported := s.stopConversationSteering(failedKey); strings.Join(reported, ",") != "undelivered" {
@@ -726,14 +728,16 @@ func TestSteeringInvisibleUntilPersisted(t *testing.T) {
 		t.Fatal("arm refused")
 	}
 	s.setSteeringParticipants(busyKey, []string{"alpha"})
-	_, id, err := s.queueConversationSteering(busyKey, "not yet persisted")
+	_, ticket, err := s.queueConversationSteering(busyKey, "not yet persisted")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if batch := s.drainConversationSteering(busyKey, "alpha"); len(batch) != 0 {
 		t.Fatalf("unpersisted guidance reached the hooks: %v", batch)
 	}
-	s.readyConversationSteering(busyKey, id)
+	if !s.readyConversationSteering(busyKey, ticket) {
+		t.Fatal("ready refused")
+	}
 	if batch := s.drainConversationSteering(busyKey, "alpha"); strings.Join(batch, ",") != "not yet persisted" {
 		t.Fatalf("published guidance was not delivered: %v", batch)
 	}
@@ -1017,18 +1021,20 @@ func TestCloseWaitsForInflightPersist(t *testing.T) {
 		t.Fatal("arm refused")
 	}
 	s.setSteeringParticipants(busyKey, []string{"alpha"})
-	_, id, err := s.queueConversationSteering(busyKey, "in flight")
+	_, ticket, err := s.queueConversationSteering(busyKey, "in flight")
 	if err != nil {
 		t.Fatal(err)
 	}
 	closed := make(chan []string, 1)
-	go func() { closed <- s.closeConversationSteering(busyKey, "alpha") }()
+	go func() { closed <- s.closeConversationSteering(context.Background(), busyKey, "alpha") }()
 	select {
 	case got := <-closed:
 		t.Fatalf("close returned before the row was persisted: %v", got)
 	case <-time.After(50 * time.Millisecond):
 	}
-	s.readyConversationSteering(busyKey, id)
+	if !s.readyConversationSteering(busyKey, ticket) {
+		t.Fatal("ready refused")
+	}
 	select {
 	case got := <-closed:
 		if strings.Join(got, ",") != "in flight" {
@@ -1048,7 +1054,7 @@ func TestStopDropsUnpersistedWithoutPhantomNotice(t *testing.T) {
 	if !s.armConversationSteering(busyKey) {
 		t.Fatal("arm refused")
 	}
-	_, id, err := s.queueConversationSteering(busyKey, "persist failed")
+	_, ticket, err := s.queueConversationSteering(busyKey, "persist failed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1059,7 +1065,7 @@ func TestStopDropsUnpersistedWithoutPhantomNotice(t *testing.T) {
 		t.Fatalf("stop returned before the persist resolved: %v", got)
 	case <-time.After(50 * time.Millisecond):
 	}
-	s.dropConversationSteering(busyKey, id)
+	s.dropConversationSteering(busyKey, ticket)
 	select {
 	case got := <-stopped:
 		if len(got) != 0 {
@@ -1078,7 +1084,7 @@ func TestStopWaitsForInflightPersistThenReports(t *testing.T) {
 	if !s.armConversationSteering(busyKey) {
 		t.Fatal("arm refused")
 	}
-	_, id, err := s.queueConversationSteering(busyKey, "late row")
+	_, ticket, err := s.queueConversationSteering(busyKey, "late row")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1089,7 +1095,9 @@ func TestStopWaitsForInflightPersistThenReports(t *testing.T) {
 		t.Fatalf("stop returned before the row was persisted: %v", got)
 	case <-time.After(50 * time.Millisecond):
 	}
-	s.readyConversationSteering(busyKey, id)
+	if !s.readyConversationSteering(busyKey, ticket) {
+		t.Fatal("ready refused")
+	}
 	select {
 	case got := <-stopped:
 		if strings.Join(got, ",") != "late row" {
@@ -1139,10 +1147,7 @@ func TestSingleAgentStreamingFailureReportsUndelivered(t *testing.T) {
 		yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo blocked"}`}, nil)
 		yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "s2", ToolName: "Bash"}, nil)
 		yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo also blocked"}`}, nil)
-		deadline := time.Now().Add(2 * time.Second)
-		for !drainedByHook() && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
-		}
+		waitForDrain(t, drainedByHook)
 		yield(llm.StreamEvent{}, errors.New("stream failed"))
 	}}, "test", s.m.dir, nil, 10000)
 
@@ -1157,5 +1162,321 @@ func TestSingleAgentStreamingFailureReportsUndelivered(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("failed single-agent call lost its drained guidance without a notice: %+v", rows)
+	}
+}
+
+// TestClosedRunDrainReturnsNothing covers M1: once the window is latched, a drain
+// must consume nothing so the finalizer still reports the guidance.
+func TestClosedRunDrainReturnsNothing(t *testing.T) {
+	s := &Server{chatCancel: map[string]context.CancelCauseFunc{"conv-1": func(error) {}}}
+	busyKey := "conv-1"
+	s.chatSteer = map[string]*conversationSteeringRun{busyKey: {}}
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha"})
+	queueReady(t, s, busyKey, "report me")
+	s.chatMu.Lock()
+	undelivered := s.latchStopLocked(busyKey)
+	s.chatMu.Unlock()
+	if undelivered != 1 {
+		t.Fatalf("latch reported %d undelivered, want 1", undelivered)
+	}
+	if batch := s.drainConversationSteering(busyKey, "alpha"); len(batch) != 0 {
+		t.Fatalf("a closed run handed out guidance: %v", batch)
+	}
+	if reported := s.stopConversationSteering(busyKey); strings.Join(reported, ",") != "report me" {
+		t.Fatalf("finalizer lost the undelivered guidance: %v", reported)
+	}
+}
+
+// TestStopDuringInflightWaitLeavesItemReportable covers M1: a Stop that lands while
+// a seal is waiting for an in-flight persist must not let that seal consume the item.
+func TestStopDuringInflightWaitLeavesItemReportable(t *testing.T) {
+	s := &Server{chatCancel: map[string]context.CancelCauseFunc{"conv-1": func(error) {}}}
+	busyKey := "conv-1"
+	s.chatSteer = map[string]*conversationSteeringRun{busyKey: {}}
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha"})
+	_, ticket, err := s.queueConversationSteering(busyKey, "late row")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sealed := make(chan []string, 1)
+	go func() { sealed <- s.closeConversationSteering(ctx, busyKey, "alpha") }()
+	select {
+	case got := <-sealed:
+		t.Fatalf("seal returned before the row was persisted: %v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	// The user clicks Stop while the persist is still in flight.
+	s.chatMu.Lock()
+	s.latchStopLocked(busyKey)
+	s.chatMu.Unlock()
+	cancel()
+	if !s.readyConversationSteering(busyKey, ticket) {
+		t.Fatal("ready refused while the run was still latched")
+	}
+	select {
+	case got := <-sealed:
+		if len(got) != 0 {
+			t.Fatalf("a stopped seal consumed guidance: %v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("seal did not resume after the persist finished")
+	}
+	if reported := s.stopConversationSteering(busyKey); strings.Join(reported, ",") != "late row" {
+		t.Fatalf("stopped-in-wait guidance was not reportable: %v", reported)
+	}
+}
+
+// TestOrphanedDrainRefusedAfterCall covers M2: once a call is fenced, a late drain
+// (an orphaned streaming tool goroutine) must not consume guidance.
+func TestOrphanedDrainRefusedAfterCall(t *testing.T) {
+	s := &Server{chatCancel: map[string]context.CancelCauseFunc{"conv-1": func(error) {}}}
+	busyKey := "conv-1"
+	s.chatSteer = map[string]*conversationSteeringRun{busyKey: {}}
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha"})
+	queueReady(t, s, busyKey, "survive the fence")
+	tracker := &steeringTurnTracker{}
+	tracker.begin()
+	if uncommitted := tracker.closeAndTake(); len(uncommitted) != 0 {
+		t.Fatalf("nothing was drained, yet ids were handed back: %v", uncommitted)
+	}
+	if batch := s.trackedDrain(busyKey, "alpha", tracker); len(batch) != 0 {
+		t.Fatalf("a fenced tracker drained guidance: %v", batch)
+	}
+	if reported := s.stopConversationSteering(busyKey); strings.Join(reported, ",") != "survive the fence" {
+		t.Fatalf("fenced guidance was not left for the finalizer: %v", reported)
+	}
+}
+
+// TestPersistTimeoutThenNewTurnIsolated covers M3: a late persist from a finalized
+// turn must not adopt, drop or decrement the next turn's item with the same id.
+func TestPersistTimeoutThenNewTurnIsolated(t *testing.T) {
+	oldWait := steeringPersistWait
+	steeringPersistWait = 20 * time.Millisecond
+	t.Cleanup(func() { steeringPersistWait = oldWait })
+
+	s := &Server{chatCancel: map[string]context.CancelCauseFunc{"conv-1": func(error) {}}}
+	busyKey := "conv-1"
+	s.chatSteer = map[string]*conversationSteeringRun{busyKey: {}}
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha"})
+	_, stale, err := s.queueConversationSteering(busyKey, "turn one row")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reported := s.stopConversationSteering(busyKey); len(reported) != 0 {
+		t.Fatalf("an unpersisted row must not be reported: %v", reported)
+	}
+	if s.readyConversationSteering(busyKey, stale) {
+		t.Fatal("a stale ticket was accepted after its run finalized")
+	}
+
+	// Turn two reuses the key and gets id 1 of its own.
+	s.chatSteer[busyKey] = &conversationSteeringRun{}
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused for turn two")
+	}
+	s.setSteeringParticipants(busyKey, []string{"alpha"})
+	_, current, err := s.queueConversationSteering(busyKey, "turn two row")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The late callbacks of turn one must not touch turn two's item 1.
+	s.dropConversationSteering(busyKey, stale)
+	s.readyConversationSteering(busyKey, stale)
+	if !s.readyConversationSteering(busyKey, current) {
+		t.Fatal("turn two's own ticket was refused")
+	}
+	if batch := s.drainConversationSteering(busyKey, "alpha"); strings.Join(batch, ",") != "turn two row" {
+		t.Fatalf("turn two's guidance was corrupted by turn one: %v", batch)
+	}
+	s.chatMu.Lock()
+	inflight := s.chatSteer[busyKey].inflight
+	s.chatMu.Unlock()
+	if inflight != 0 {
+		t.Fatalf("in-flight counter = %d after ready+stale callbacks, want 0", inflight)
+	}
+}
+
+// undeliveredNotice returns the transcript's undelivered-notice summary, if any.
+func undeliveredNotice(rows []db.Activity) string {
+	for _, row := range rows {
+		if strings.Contains(row.Summary, "could not be delivered") {
+			return row.Summary
+		}
+	}
+	return ""
+}
+
+// steeringSeenBy reports whether the hook already delivered text to participant.
+func steeringSeenBy(s *Server, busyKey, text, participant string) bool {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	run := s.chatSteer[busyKey]
+	if run == nil {
+		return false
+	}
+	for _, item := range run.history {
+		if item.text == text && item.seen[participant] {
+			return true
+		}
+	}
+	return false
+}
+
+// waitForDrain blocks until the hook drain has happened (bounded).
+func waitForDrain(t *testing.T, seen func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !seen() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !seen() {
+		t.Error("steering was never drained by the hook")
+	}
+}
+
+// TestDirectMentionFailureReportsUndelivered covers M2: a failing direct-mention
+// call must hand back the guidance it drained, exactly like a plain single agent.
+func TestDirectMentionFailureReportsUndelivered(t *testing.T) {
+	s, _ := newRetestServer(t)
+	conv, err := s.m.pg.CreateConversation("auto", "direct mention failure", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(conv.ID) })
+	busyKey := s.convBusyKey(conv.ID)
+	if !s.admitConversationRun(busyKey) {
+		t.Fatal("admission not granted")
+	}
+	runCtx, cancel := s.conversationRunContext(conv.ID, busyKey)
+	runCtx = withDirectAgentKey(runCtx, "auto")
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	const marker = "STEER-DIRECT"
+	drainedByHook := func() bool { return steeringSeenBy(s, busyKey, marker, "auto") }
+	provider := &streamingTurnProvider{stream: func(_ llm.CompletionRequest, yield func(llm.StreamEvent, error) bool) {
+		queueReady(t, s, busyKey, marker)
+		yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "d1", ToolName: "Bash"}, nil)
+		yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo blocked"}`}, nil)
+		yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "d2", ToolName: "Bash"}, nil)
+		yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo also blocked"}`}, nil)
+		waitForDrain(t, drainedByHook)
+		yield(llm.StreamEvent{}, errors.New("stream failed"))
+	}}
+	s.chatAgent = agent.NewChatAgent(provider, "test", s.m.dir, nil, 10000)
+
+	s.runConversationTurn(runCtx, cancel, conv, "hello", busyKey)
+
+	if undeliveredNotice(steeringActivities(t, s, conv.ID)) == "" {
+		t.Fatal("a failed direct-mention call lost its drained guidance")
+	}
+}
+
+// TestManualStopAfterDrainReportsUndelivered covers M2: guidance drained and then
+// cut short by a manual stop is handed back and reported once.
+func TestManualStopAfterDrainReportsUndelivered(t *testing.T) {
+	s, _ := newRetestServer(t)
+	conv, err := s.m.pg.CreateConversation("auto", "manual stop after drain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(conv.ID) })
+	busyKey := s.convBusyKey(conv.ID)
+	if !s.admitConversationRun(busyKey) {
+		t.Fatal("admission not granted")
+	}
+	runCtx, cancel := s.conversationRunContext(conv.ID, busyKey)
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	const marker = "STEER-STOPPED"
+	drainedByHook := func() bool { return steeringSeenBy(s, busyKey, marker, "auto") }
+	provider := &streamingTurnProvider{stream: func(_ llm.CompletionRequest, yield func(llm.StreamEvent, error) bool) {
+		queueReady(t, s, busyKey, marker)
+		yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "s1", ToolName: "Bash"}, nil)
+		yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo blocked"}`}, nil)
+		yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "s2", ToolName: "Bash"}, nil)
+		yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo also blocked"}`}, nil)
+		waitForDrain(t, drainedByHook)
+		cancel(agent.AbortChatStoppedByUser) // the operator clicks Stop now
+		yield(llm.StreamEvent{}, context.Canceled)
+	}}
+	s.chatAgent = agent.NewChatAgent(provider, "test", s.m.dir, nil, 10000)
+
+	s.runConversationTurn(runCtx, cancel, conv, "hello", busyKey)
+
+	notice := undeliveredNotice(steeringActivities(t, s, conv.ID))
+	if notice != "1 steering message(s) could not be delivered because the run ended first." {
+		t.Fatalf("stopped guidance was not reported exactly once: %q", notice)
+	}
+}
+
+// TestAnsweredGuidanceNotFalselyReported covers M2's commit rule: guidance answered
+// by one model turn must not be re-delivered or reported when a later turn fails.
+func TestAnsweredGuidanceNotFalselyReported(t *testing.T) {
+	s, _ := newRetestServer(t)
+	conv, err := s.m.pg.CreateConversation("auto", "answered then failed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(conv.ID) })
+	busyKey := s.convBusyKey(conv.ID)
+	if !s.admitConversationRun(busyKey) {
+		t.Fatal("admission not granted")
+	}
+	runCtx, cancel := s.conversationRunContext(conv.ID, busyKey)
+	if !s.armConversationSteering(busyKey) {
+		t.Fatal("arm refused")
+	}
+	const marker = "STEER-ANSWERED"
+	var call int
+	provider := &streamingTurnProvider{stream: func(_ llm.CompletionRequest, yield func(llm.StreamEvent, error) bool) {
+		call++
+		switch call {
+		case 1:
+			queueReady(t, s, busyKey, marker)
+			yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "s1", ToolName: "Bash"}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo blocked"}`}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "s2", ToolName: "Bash"}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo also blocked"}`}, nil)
+			waitForDrain(t, func() bool { return steeringSeenBy(s, busyKey, marker, "auto") })
+			yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "tool_use"}, nil)
+			yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+		case 2:
+			// The injected steering is part of this turn's context: answer it, then
+			// keep the turn alive with one more tool call.
+			yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "acting on the guidance"}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolUseStart, ToolID: "s3", ToolName: "Bash"}, nil)
+			yield(llm.StreamEvent{Type: llm.SEToolInputJSON, Text: `{"command":"echo ran"}`}, nil)
+			yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "tool_use"}, nil)
+			yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+		default:
+			yield(llm.StreamEvent{}, errors.New("later turn failed"))
+		}
+	}}
+	s.chatAgent = agent.NewChatAgent(provider, "test", s.m.dir, nil, 10000)
+
+	s.runConversationTurn(runCtx, cancel, conv, "hello", busyKey)
+
+	rows := steeringActivities(t, s, conv.ID)
+	if notice := undeliveredNotice(rows); notice != "" {
+		t.Fatalf("answered guidance was falsely reported undelivered: %q", notice)
+	}
+	if batch := s.drainConversationSteering(busyKey, "auto"); len(batch) != 0 {
+		t.Fatalf("answered guidance stayed queued: %v", batch)
 	}
 }

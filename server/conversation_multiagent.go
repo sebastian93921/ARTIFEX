@@ -94,72 +94,67 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		}
 		s.setSteeringParticipants(busyKey, active)
 	}
-	run := func(runCtx context.Context, a *db.Agent, prompt string) (string, []int64, error) {
+	run := func(runCtx context.Context, a *db.Agent, prompt string) (string, error) {
 		if err := runCtx.Err(); err != nil {
-			return "", nil, err
+			return "", err
 		}
 		// The participant's own binding wins, then the conversation's profile,
 		// then the global config — the same precedence a single-agent turn uses,
 		// resolved per participant so each agent gets its own profile and prompt.
 		ca := s.resolveChatAgent(&db.Conversation{AgentKey: a.Key, LLMProfileID: c.LLMProfileID})
 		if ca == nil {
-			return "", nil, locale.Errorf("%s has no usable LLM configuration", a.Name)
+			return "", locale.Errorf("%s has no usable LLM configuration", a.Name)
 		}
 		budget := time.Duration(a.RunSecs) * time.Second
 		if !deadline.IsZero() {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
-				return "", nil, locale.NewError("The joint conversation reached its time limit")
+				return "", locale.NewError("The joint conversation reached its time limit")
 			}
 			if budget <= 0 || remaining < budget {
 				budget = remaining
 			}
 		}
-		// Every drain and seal during this call records the item ids it consumed, so
-		// guidance drained mid-call (PreToolUse, Stop) by a failing streaming call is
-		// handed back instead of lost before the next phase.
-		drained := &steeringDrainRecorder{}
+		// The tracker fences this participant call: guidance it answers is committed
+		// turn by turn, guidance drained but never answered is handed back, and no
+		// drain is possible after the call returns (orphaned streaming tool hooks).
+		tracker := &steeringTurnTracker{}
+		runCtx = agent.WithChatSteeringTurnHooks(runCtx, tracker.begin, tracker.end)
 		runCtx = agent.WithChatSteeringDrains(runCtx, func(participant string) func() []string {
-			return func() []string {
-				texts, ids := s.drainConversationSteeringIDs(busyKey, participant)
-				drained.add(ids)
-				return texts
-			}
+			return func() []string { return s.trackedDrain(busyKey, participant, tracker) }
 		})
 		runCtx = agent.WithChatSteeringSeal(runCtx, func(participant string) []string {
 			if finalPhase && participant == adjudicatorKey {
-				texts, ids := s.closeConversationSteeringIDs(busyKey, participant)
-				drained.add(ids)
-				return texts
+				return s.trackedSeal(runCtx, busyKey, participant, tracker)
 			}
-			texts, ids := s.drainConversationSteeringIDs(busyKey, participant)
-			drained.add(ids)
-			return texts
+			return s.trackedDrain(busyKey, participant, tracker)
 		})
 		// Drain and commit in one step, right before the model call starts: guidance
 		// accepted before this participant's first call is IN the prompt, so it
 		// never answers blind and then rewrites the same phase steered.
 		steering, ids := s.drainConversationSteeringIDs(busyKey, a.Key)
-		drained.add(ids)
+		tracker.note(ids)
 		if len(steering) > 0 {
 			prompt += jointSteeringSection(locale.FromContext(runCtx), steering)
 		}
-		text, err := ca.Chat(runCtx, a.Key, sessionFor(a), prompt, a.MaxTurns, budget, a.WebSearch, emit)
-		return text, drained.take(), err
+		callCtx, cancelCall := context.WithCancel(runCtx)
+		text, err := ca.Chat(callCtx, a.Key, sessionFor(a), prompt, a.MaxTurns, budget, a.WebSearch, emit)
+		cancelCall()
+		if uncommitted := tracker.closeAndTake(); len(uncommitted) > 0 {
+			s.requeueConversationSteering(busyKey, a.Key, uncommitted)
+		}
+		return text, err
 	}
 
 	// Phase 1 — evidence pass, in participant order.
 	evidence := make(map[string]string, len(participants))
 	var lastErr error
 	for _, a := range participants {
-		text, drained, err := run(ctx, a, evidencePrompt(lang, a, participants, msg))
+		text, err := run(ctx, a, evidencePrompt(lang, a, participants, msg))
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			// The guidance this call consumed never reached a working model, so put
-			// it back for the participants that still run.
-			s.requeueConversationSteering(busyKey, a.Key, drained)
 			lastErr = err
 			reportParticipantFailure(emit, a, locale.Text(lang, "evidence pass"), err, lang)
 			continue
@@ -192,13 +187,11 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		if _, ok := evidence[a.Key]; !ok {
 			continue // already reported; the remaining agents still get to review
 		}
-		text, drained, err := run(ctx, a, reviewPrompt(lang, a, participants, evidence, msg))
+		text, err := run(ctx, a, reviewPrompt(lang, a, participants, evidence, msg))
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			// Re-queue instead of losing guidance drained by the failed call.
-			s.requeueConversationSteering(busyKey, a.Key, drained)
 			reportParticipantFailure(emit, a, locale.Text(lang, "review pass"), err, lang)
 		} else {
 			reviews[a.Key] = text
@@ -222,18 +215,17 @@ func (s *Server) runMultiAgentTurn(ctx context.Context, c *db.Conversation, msg 
 		// save a chain conclusion.
 		adjudicationCtx = withChainAdjudication(adjudicationCtx, c.ID, adjudicator.Key)
 	}
-	if _, drained, err := run(adjudicationCtx, adjudicator, adjudicationPrompt(lang, adjudicator, participants, evidence, reviews, msg)); err != nil {
+	if _, err := run(adjudicationCtx, adjudicator, adjudicationPrompt(lang, adjudicator, participants, evidence, reviews, msg)); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.requeueConversationSteering(busyKey, adjudicator.Key, drained)
 		reportParticipantFailure(emit, adjudicator, locale.Text(lang, "adjudication"), err, lang)
 		return err
 	}
 	// The adjudicator's Chat already ran the turn's final drain under its own
 	// budget. Close here so a completion that ended on budget/veto cannot leave the
 	// window open; anything undelivered stays unmarked and is reported upstream.
-	s.closeConversationSteering(busyKey)
+	s.closeConversationSteering(ctx, busyKey)
 	return nil
 }
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sebastianmkk/artifex/db"
 	"github.com/sebastianmkk/artifex/locale"
 )
 
@@ -19,11 +21,11 @@ const (
 	// maxConversationSteeringHistory bounds the per-turn retention that lets a
 	// failed participant call be re-queued instead of silently losing its guidance.
 	maxConversationSteeringHistory = 4 * maxConversationSteeringQueue
-
-	// steeringPersistWait bounds how long a close/stop waits for accepted items
-	// whose transcript row is still being written.
-	steeringPersistWait = 5 * time.Second
 )
+
+// steeringPersistWait bounds how long a close/stop waits for accepted items whose
+// transcript row is still being written. A variable so tests can shrink it.
+var steeringPersistWait = 5 * time.Second
 
 // conversationSteeringItem is one accepted steering message plus the set of
 // participants that already received it. A participant cursor is the "seen" set,
@@ -41,13 +43,11 @@ type conversationSteeringItem struct {
 
 // conversationSteeringRun is one turn's steering state. armed is true only while
 // a real agent run is steerable (the initiating user turn is persisted and the
-// run context exists); closed latches once the run stops accepting, so a late
-// request is rejected instead of accepted and silently dropped.
+// run context exists); closed latches once the run stops accepting, and stopped
+// additionally means the run was aborted, so nothing may be consumed from it any
+// more — only reported.
 //
-// participants is the roster whose cursors gate delivery. A single-agent turn has
-// exactly one participant, so an item that participant consumed is done and no
-// longer counts toward the queue depth; until the roster is known, any accepted
-// item counts as pending.
+// participants is the roster whose cursors gate delivery.
 //
 // inflight counts accepted items whose transcript row is still being written and
 // inflightDone is closed when it drops to zero, so close/stop can wait instead of
@@ -58,9 +58,17 @@ type conversationSteeringRun struct {
 	nextID       int64
 	armed        bool
 	closed       bool
+	stopped      bool
 	participants []string
 	inflight     int
 	inflightDone chan struct{}
+}
+
+// steeringTicket identifies one accepted item together with the run that owns it,
+// so a late persist callback can never mutate a later turn's item with the same id.
+type steeringTicket struct {
+	run *conversationSteeringRun
+	id  int64
 }
 
 // delivered reports whether every participant has already received the item.
@@ -116,8 +124,7 @@ func (r *conversationSteeringRun) pruneLocked() {
 }
 
 // takeBatch marks every visible item as delivered to the participant and returns
-// the texts in acceptance order, together with their ids so a failed call can be
-// re-queued precisely.
+// the texts in acceptance order with their ids.
 func (r *conversationSteeringRun) takeBatch(participant string) (texts []string, ids []int64) {
 	for _, item := range r.items {
 		if !item.ready || item.seen[participant] {
@@ -169,15 +176,19 @@ func (s *Server) armConversationSteering(busyKey string) bool {
 	return true
 }
 
-func (s *Server) queueConversationSteering(busyKey, msg string) (int, int64, error) {
+// queueConversationSteering accepts one message for the run and returns the
+// pending depth plus the ticket the caller must present once its transcript row
+// is written (or has failed to write).
+func (s *Server) queueConversationSteering(busyKey, msg string) (int, steeringTicket, error) {
+	empty := steeringTicket{}
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	run := s.chatSteer[busyKey]
 	if run == nil || !run.armed || run.closed {
-		return 0, 0, locale.Errorf("This conversation is not running")
+		return 0, empty, locale.Errorf("This conversation is not running")
 	}
 	if run.pendingLocked() >= maxConversationSteeringQueue {
-		return 0, 0, locale.Errorf("Too many steering messages are already queued")
+		return 0, empty, locale.Errorf("Too many steering messages are already queued")
 	}
 	run.nextID++
 	item := &conversationSteeringItem{id: run.nextID, text: msg, seen: map[string]bool{}}
@@ -187,52 +198,55 @@ func (s *Server) queueConversationSteering(busyKey, msg string) (int, int64, err
 		run.history = run.history[len(run.history)-maxConversationSteeringHistory:]
 	}
 	run.startPersistLocked()
-	return run.pendingLocked(), item.id, nil
+	return run.pendingLocked(), steeringTicket{run: run, id: item.id}, nil
 }
 
-// readyConversationSteering publishes an accepted item to the tool hooks once its
-// transcript row is persisted, and releases its in-flight slot.
-func (s *Server) readyConversationSteering(busyKey string, id int64) {
+// readyConversationSteering publishes an accepted item once its transcript row is
+// persisted. It reports false when the owning run is gone (the turn finalized, or
+// a later turn took the slot), so a persisted row is never silently orphaned.
+func (s *Server) readyConversationSteering(busyKey string, ticket steeringTicket) bool {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	run := s.chatSteer[busyKey]
-	if run == nil {
-		return
+	if run == nil || run != ticket.run {
+		return false
 	}
 	for _, item := range run.items {
-		if item.id != id || item.ready {
+		if item.id != ticket.id || item.ready {
 			continue
 		}
 		item.ready = true
 		run.finishPersistLocked()
-		return
+		return true
 	}
+	return false
 }
 
-// dropConversationSteering removes an accepted item whose transcript row could
-// not be written, so a client error never leaves phantom guidance behind.
-func (s *Server) dropConversationSteering(busyKey string, id int64) {
+// dropConversationSteering removes an accepted item whose transcript row could not
+// be written. Only a previously unready item releases an in-flight slot.
+func (s *Server) dropConversationSteering(busyKey string, ticket steeringTicket) {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	run := s.chatSteer[busyKey]
-	if run == nil {
+	if run == nil || run != ticket.run {
 		return
 	}
-	removed := false
+	wasUnready := false
 	for i, item := range run.items {
-		if item.id == id {
-			run.items = append(run.items[:i], run.items[i+1:]...)
-			removed = true
-			break
+		if item.id != ticket.id {
+			continue
 		}
+		wasUnready = !item.ready
+		run.items = append(run.items[:i], run.items[i+1:]...)
+		break
 	}
 	for i, item := range run.history {
-		if item.id == id {
+		if item.id == ticket.id {
 			run.history = append(run.history[:i], run.history[i+1:]...)
 			break
 		}
 	}
-	if removed {
+	if wasUnready {
 		run.finishPersistLocked()
 	}
 }
@@ -256,9 +270,8 @@ func (s *Server) waitInflightLocked(run *conversationSteeringRun) {
 }
 
 // requeueConversationSteering un-delivers the exact items a participant drained on
-// a call that failed before the model could act on them, so a later participant
-// (or the adjudicator) still receives them. Items are matched by id, so duplicate
-// texts stay distinct, and they go back into the queue in acceptance order.
+// a call that did not answer them, so a later participant (or the finalizer's
+// undelivered report) still accounts for them. Items are matched by id.
 func (s *Server) requeueConversationSteering(busyKey, participant string, ids []int64) {
 	if len(ids) == 0 {
 		return
@@ -302,48 +315,60 @@ func (s *Server) requeueConversationSteering(busyKey, participant string, ids []
 }
 
 // drainConversationSteering returns, as one batch, every accepted message the
-// participant has not received yet. Batch delivery is what keeps multiple queued
-// messages from being dropped one call at a time.
+// participant has not received yet.
 func (s *Server) drainConversationSteering(busyKey, participant string) []string {
 	texts, _ := s.drainConversationSteeringIDs(busyKey, participant)
 	return texts
 }
 
-// drainConversationSteeringIDs is the drain plus the accepted item ids, so a
-// caller can hand the exact guidance back to the queue if its model call fails.
+// drainConversationSteeringIDs is the drain plus the accepted item ids. A closed
+// (or stopped) run yields nothing: once the window is latched, guidance can only
+// be reported, never consumed.
 func (s *Server) drainConversationSteeringIDs(busyKey, participant string) ([]string, []int64) {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	run := s.chatSteer[busyKey]
-	if run == nil || participant == "" {
+	if run == nil || run.closed || participant == "" {
 		return nil, nil
 	}
 	return run.takeBatch(participant)
 }
 
-// closeConversationSteering stops admission, waits for any accepted-but-unwritten
-// item to land, and hands back the messages the final actor never saw so the
-// caller can deliver them in one bounded continuation. Idempotent.
-func (s *Server) closeConversationSteering(busyKey string, final ...string) []string {
-	texts, _ := s.closeConversationSteeringIDs(busyKey, final...)
+// closeConversationSteering is the texts-only form of closeConversationSteeringIDs.
+func (s *Server) closeConversationSteering(ctx context.Context, busyKey string, final ...string) []string {
+	texts, _ := s.closeConversationSteeringIDs(ctx, busyKey, final...)
 	return texts
 }
 
-// closeConversationSteeringIDs is the close plus the ids it handed back, so a
-// caller whose delivery then fails can re-queue exactly those items.
-func (s *Server) closeConversationSteeringIDs(busyKey string, final ...string) ([]string, []int64) {
+// closeConversationSteeringIDs seals the turn's steerable window. A barrier call
+// (no participant) always waits for in-flight transcript writes, even when a stop
+// already latched the run closed. A seal call for a participant refuses to consume
+// anything from a run that was closed or stopped — by entry, or by a Stop that
+// lands while it waits — leaving those items for the finalizer to report.
+func (s *Server) closeConversationSteeringIDs(ctx context.Context, busyKey string, final ...string) ([]string, []int64) {
 	s.chatMu.Lock()
 	run := s.chatSteer[busyKey]
-	if run == nil || run.closed {
+	if run == nil {
 		s.chatMu.Unlock()
 		return nil, nil
 	}
-	// Stop accepting first, then wait outside the lock: an item admitted before
-	// the close must not be skipped just because its row is still being written.
+	if len(final) == 0 {
+		// Barrier: an accepted row may still be landing; wait for it regardless of
+		// whether this run was already latched closed by a stop.
+		run.armed, run.closed = false, true
+		s.waitInflightLocked(run)
+		s.chatMu.Unlock()
+		return nil, nil
+	}
+	if run.closed || run.stopped {
+		s.chatMu.Unlock()
+		return nil, nil
+	}
 	run.armed, run.closed = false, true
 	s.waitInflightLocked(run)
-	run = s.chatSteer[busyKey]
-	if run == nil || len(final) == 0 {
+	if s.chatSteer[busyKey] != run || run.stopped || ctx.Err() != nil {
+		// A stop (or the finalizer) won while we waited: consume nothing, so the
+		// defer reports it instead of it vanishing into a cancelled continuation.
 		s.chatMu.Unlock()
 		return nil, nil
 	}
@@ -362,40 +387,119 @@ func (s *Server) closeConversationSteeringIDs(busyKey string, final ...string) (
 	return pending, ids
 }
 
-// steeringDrainRecorder collects the ids a participant's call actually consumed,
-// so a failed call can hand back exactly that guidance.
-type steeringDrainRecorder struct {
-	mu  sync.Mutex
-	ids []int64
+// steeringTurnTracker fences the guidance a single ca.Chat call consumed. It keeps
+// the ids fed into the model call in progress ("active") apart from the ids drained
+// mid-call by hooks for the next call ("pending"), commits a turn's active ids when
+// that turn completes, and hands back only the uncommitted ones when the call ends.
+type steeringTurnTracker struct {
+	mu          sync.Mutex
+	active      []int64
+	pending     []int64
+	inCall      bool
+	betweenRuns bool
+	fenced      bool
 }
 
-func (r *steeringDrainRecorder) add(ids []int64) {
+func (t *steeringTurnTracker) begin() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// A new model call inside the same run means the previous turn was answered:
+	// commit its ids. A new RUN's first call keeps whatever was drained between
+	// runs (loop/seal delivery), because that is what this call receives.
+	if !t.betweenRuns {
+		t.active = nil
+	}
+	t.active = append(t.active, t.pending...)
+	t.pending = nil
+	t.inCall = true
+	t.betweenRuns = false
+}
+
+// end closes one run: a clean run commits every id it answered; a failed one keeps
+// them so the caller hands them back. Ids drained after this point (before the next
+// call) stay uncommitted until that call answers them.
+func (t *steeringTurnTracker) end(ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.inCall = false
+	if ok {
+		t.active = nil
+		t.betweenRuns = true
+	}
+}
+
+func (t *steeringTurnTracker) note(ids []int64) {
 	if len(ids) == 0 {
 		return
 	}
-	r.mu.Lock()
-	r.ids = append(r.ids, ids...)
-	r.mu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.inCall {
+		t.pending = append(t.pending, ids...)
+	} else {
+		t.active = append(t.active, ids...)
+	}
 }
 
-func (r *steeringDrainRecorder) take() []int64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	ids := r.ids
-	r.ids = nil
-	return ids
+func (t *steeringTurnTracker) fencedNow() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.fenced
 }
 
-// latchStopLocked marks the run closed without deleting it: the turn's defer is
-// the single owner that drains it (and writes the undelivered notice), so a stop
-// must leave the state in place while the run still exists. Only guidance whose
-// transcript row is already persisted can be reported.
+// closeAndTake fences the tracker and returns every id the call did not commit. A
+// fenced tracker refuses further drains, so orphaned streaming tool goroutines
+// cannot consume guidance after ca.Chat has returned.
+func (t *steeringTurnTracker) closeAndTake() []int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.fenced = true
+	seen := make(map[int64]bool, len(t.active)+len(t.pending))
+	out := make([]int64, 0, len(t.active)+len(t.pending))
+	for _, id := range append(append([]int64(nil), t.active...), t.pending...) {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	t.active, t.pending = nil, nil
+	return out
+}
+
+// trackedDrain is the single drain used by every steering call site: a fenced
+// tracker refuses to drain (so orphaned tool goroutines cannot consume guidance
+// after the call returned), and every drained id is recorded for commit/requeue.
+func (s *Server) trackedDrain(busyKey, participant string, t *steeringTurnTracker) []string {
+	if t.fencedNow() {
+		return nil
+	}
+	texts, ids := s.drainConversationSteeringIDs(busyKey, participant)
+	t.note(ids)
+	return texts
+}
+
+// trackedSeal is the final drain of a participant: it closes the run's steerable
+// window only when it is still open and nobody stopped it while waiting.
+func (s *Server) trackedSeal(ctx context.Context, busyKey, participant string, t *steeringTurnTracker) []string {
+	if t.fencedNow() {
+		return nil
+	}
+	texts, ids := s.closeConversationSteeringIDs(ctx, busyKey, participant)
+	t.note(ids)
+	return texts
+}
+
+// latchStopLocked marks the run stopped and closed without deleting it: the turn's
+// defer is the single owner that drains it (and reports), so a stop leaves the
+// state in place while the run exists. Only guidance whose transcript row is
+// already persisted can be reported.
 func (s *Server) latchStopLocked(busyKey string) int {
 	run := s.chatSteer[busyKey]
 	if run == nil {
 		return 0
 	}
-	run.armed, run.closed = false, true
+	run.armed, run.closed, run.stopped = false, true, true
 	return run.pendingReadyLocked()
 }
 
@@ -405,8 +509,8 @@ func (s *Server) deleteSteeringLocked(busyKey string) {
 	delete(s.chatSteer, busyKey)
 }
 
-// stopConversationSteering is the turn finalizer's drain: it closes the run, waits
-// for in-flight transcript writes, then deletes the state and reports guidance no
+// stopConversationSteering is the turn finalizer's drain: it stops the run, waits
+// for in-flight transcript writes, deletes the state and reports guidance no
 // participant ever received. Items whose row was never persisted are not reported.
 func (s *Server) stopConversationSteering(busyKey string) []string {
 	s.chatMu.Lock()
@@ -415,10 +519,9 @@ func (s *Server) stopConversationSteering(busyKey string) []string {
 		s.chatMu.Unlock()
 		return nil
 	}
-	run.armed, run.closed = false, true
+	run.armed, run.closed, run.stopped = false, true, true
 	s.waitInflightLocked(run)
-	run = s.chatSteer[busyKey]
-	if run == nil {
+	if s.chatSteer[busyKey] != run {
 		s.chatMu.Unlock()
 		return nil
 	}
@@ -467,7 +570,7 @@ func (s *Server) pgSteerConversation(w http.ResponseWriter, r *http.Request) {
 	// A rejected request must not touch the transcript: the queue admits it (or
 	// not) before anything is persisted.
 	busyKey := s.convBusyKey(c.ID)
-	queued, id, err := s.queueConversationSteering(busyKey, msg)
+	queued, ticket, err := s.queueConversationSteering(busyKey, msg)
 	if err != nil {
 		writeError(w, http.StatusConflict, err)
 		return
@@ -481,12 +584,21 @@ func (s *Server) pgSteerConversation(w http.ResponseWriter, r *http.Request) {
 	// blocked tool can never be ordered before the guidance it reacted to. A close
 	// or stop that lands meanwhile waits for this write instead of skipping it.
 	if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
-		s.dropConversationSteering(busyKey, id)
+		s.dropConversationSteering(busyKey, ticket)
 		log.Printf(locale.Text(responseLanguage(w), "[conv %d] append steering failed: %v"), c.ID, err)
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.readyConversationSteering(busyKey, id)
+	if !s.readyConversationSteering(busyKey, ticket) {
+		// The run finalized while this row was being written: the guidance is
+		// persisted but no participant can receive it, so it is reported here
+		// instead of being acknowledged as delivered.
+		notice := locale.Text(responseLanguage(w), "%d steering message(s) could not be delivered because the run ended first.", 1)
+		_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+			Summary: notice, Detail: notice})
+		writeErr(w, http.StatusConflict, locale.Text(responseLanguage(w), "This conversation is not running"))
+		return
+	}
 	_ = pg.TouchConversation(c.ID)
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "steering", "queued": queued})
 }

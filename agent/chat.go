@@ -65,6 +65,31 @@ func chatSteeringSealFrom(ctx context.Context) func(string) []string {
 	return seal
 }
 
+type chatSteeringTurnHooksKey struct{}
+
+// WithChatSteeringTurnHooks attaches the model-turn boundary callbacks a host uses
+// to commit or hand back guidance: begin fires when a model call starts, end(ok)
+// when that call's run finished (ok = clean completion). Both may be nil.
+func WithChatSteeringTurnHooks(ctx context.Context, begin func(), end func(ok bool)) context.Context {
+	return context.WithValue(ctx, chatSteeringTurnHooksKey{}, [2]func(bool){func(bool) {
+		if begin != nil {
+			begin()
+		}
+	}, func(ok bool) {
+		if end != nil {
+			end(ok)
+		}
+	}})
+}
+
+func chatSteeringTurnHooksFrom(ctx context.Context) (begin func(), end func(bool)) {
+	hooks, _ := ctx.Value(chatSteeringTurnHooksKey{}).([2]func(bool))
+	if hooks[0] == nil || hooks[1] == nil {
+		return nil, nil
+	}
+	return func() { hooks[0](true) }, hooks[1]
+}
+
 // chatSteeringState is the per-run tool-turn state. Once steering is delivered
 // inside a model turn, the remaining tool calls of that SAME turn are skipped so
 // the model acts on the guidance before touching anything else; the flag clears
@@ -131,15 +156,22 @@ func (st *chatSteeringState) take(drain func() []string) (skip bool, batch []str
 type chatSteeringProvider struct {
 	llm.Provider
 	reset func()
+	begin func()
 }
 
 func (p chatSteeringProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	p.reset()
+	if p.begin != nil {
+		p.begin()
+	}
 	return p.Provider.Stream(ctx, req)
 }
 
 func (p chatSteeringProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	p.reset()
+	if p.begin != nil {
+		p.begin()
+	}
 	return p.Provider.Complete(ctx, req)
 }
 
@@ -428,10 +460,11 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if c.extraHooks != nil {
 		opts.Hooks = c.extraHooks
 	}
+	beginTurn, endTurn := chatSteeringTurnHooksFrom(ctx)
 	if steeringWired {
 		opts.Hooks = chatSteeringHooks{inner: opts.Hooks, drain: drain, state: steeringState}
 		// Reset the tool-turn suppression at the next model call.
-		opts.Provider = chatSteeringProvider{Provider: c.prov, reset: steeringState.reset}
+		opts.Provider = chatSteeringProvider{Provider: c.prov, reset: steeringState.reset, begin: beginTurn}
 		ctx = withChatSteeringState(ctx, steeringState)
 	}
 	if c.tx != nil { // persist raw human↔AI conversation; one accumulating file per thread
@@ -460,6 +493,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	}
 	text, reason, turns, err := captureRunSessionTurns(ctx, s, message, emitStep)
 	turnsUsed := turns
+	if endTurn != nil {
+		endTurn(err == nil)
+	}
 	// Guidance accepted after a Stop-triggered continuation is invisible to the
 	// harness (it suppresses further Stop hooks until a tool turn), so it is
 	// delivered here in bounded same-session continuations instead of being
@@ -494,6 +530,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		}
 		text, reason, turns, err = captureRunSessionTurns(ctx, s, SteeringContinuationText(batch), emitStep)
 		turnsUsed += turns
+		if endTurn != nil {
+			endTurn(err == nil)
+		}
 	}
 	return text, err
 }

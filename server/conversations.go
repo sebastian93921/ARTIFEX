@@ -679,7 +679,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 					finishStatus, finishReason = "stopped", locale.Text(locale.FromContext(ctx), "Retest stopped or the service shut down")
 				}
 				// Steering closes before the sealing DB write, never after it.
-				s.closeConversationSteering(busyKey)
+				s.closeConversationSteering(ctx, busyKey)
 				s.finishRetest(r.ID, finishStatus, finishReason, locale.FromContext(ctx))
 			}()
 			if ctx.Err() != nil {
@@ -715,7 +715,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				if ctx.Err() != nil {
 					chainStatus, chainReason = "stopped", locale.Text(locale.FromContext(ctx), "Chain analysis stopped or the service shut down")
 				}
-				s.closeConversationSteering(busyKey)
+				s.closeConversationSteering(ctx, busyKey)
 				s.finishChainAnalysis(chainID, chainStatus, chainReason, locale.FromContext(ctx))
 			}()
 			if ctx.Err() != nil {
@@ -772,23 +772,19 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	pg := s.m.pg
 	// One live cursor per participant: a joint turn forwards guidance to later
 	// participants (and the adjudicator) without repeating guidance it already saw.
-	// Every drain records the item ids it consumed, so a model call that fails
-	// before acting on them can hand exactly those items back.
-	drained := &steeringDrainRecorder{}
+	// The tracker fences this call's guidance so a drain that happens after the call
+	// ends (an orphaned streaming tool goroutine) can never consume it, and so a
+	// failed or stopped call hands back exactly the ids no model turn answered.
+	tracker := &steeringTurnTracker{}
+	ctx = agent.WithChatSteeringTurnHooks(ctx, tracker.begin, tracker.end)
 	ctx = agent.WithChatSteeringDrains(ctx, func(participant string) func() []string {
-		return func() []string {
-			texts, ids := s.drainConversationSteeringIDs(busyKey, participant)
-			drained.add(ids)
-			return texts
-		}
+		return func() []string { return s.trackedDrain(busyKey, participant, tracker) }
 	})
 	// The final drain runs INSIDE Chat, under the remaining step/time budget and the
 	// continuation cap (each continuation still gets the SDK's own fresh MaxTurns /
 	// MaxDuration window, which this gate bounds from outside).
 	ctx = agent.WithChatSteeringSeal(ctx, func(participant string) []string {
-		texts, ids := s.closeConversationSteeringIDs(busyKey, participant)
-		drained.add(ids)
-		return texts
+		return s.trackedSeal(ctx, busyKey, participant, tracker)
 	})
 	maxTurns := s.agentMaxTurns(agentKey)
 	maxDuration := time.Duration(s.agentRunSeconds(agentKey)) * time.Second
@@ -826,9 +822,22 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			log.Printf(locale.Text(locale.FromContext(ctx), "[conv %d] append activity failed: %v"), c.ID, err)
 		}
 	}
+	// runChat fences the tracker and cancels the call's own context as soon as the
+	// call returns, then hands back the guidance no model turn answered: orphaned
+	// streaming tool goroutines can neither drain nor hold it afterwards. The same
+	// accounting applies to a direct mention, a single agent and every joint phase.
+	runChat := func(callCtx context.Context) error {
+		callCtx, cancelCall := context.WithCancel(callCtx)
+		_, err := ca.Chat(callCtx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+		cancelCall()
+		if ids := tracker.closeAndTake(); len(ids) > 0 {
+			s.requeueConversationSteering(busyKey, agentKey, ids)
+		}
+		return err
+	}
 	var chatErr error
 	if directAgentKeyFromContext(ctx) != "" {
-		_, chatErr = ca.Chat(ctx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
+		chatErr = runChat(ctx)
 	} else if len(c.Participants) >= minChatParticipants {
 		// Joint thread: the bounded coordinator runs every participant on its own
 		// session and forwards evidence between them (see conversation_multiagent.go).
@@ -836,18 +845,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	} else {
 		// On a manual stop ctx is cancelled; Chat already emits a clean "Stopped manually"
 		// step, so skip the raw-error entry — only surface genuine failures.
-		_, chatErr = ca.Chat(ctx, agentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit)
-		if chatErr != nil && ctx.Err() == nil {
-			// The call consumed guidance it could not act on: hand it back so the
-			// finalizer reports it instead of silently dropping it.
-			s.requeueConversationSteering(busyKey, agentKey, drained.take())
-		}
+		chatErr = runChat(ctx)
 	}
 	// The agent work is over: close steering before any further DB work. Anything
 	// still undelivered (a budget stop, a veto, an error) stays unmarked so the
 	// finalizer reports it instead of pretending it was delivered. Late guidance on
 	// a clean run was already drained inside Chat under the same budget.
-	s.closeConversationSteering(busyKey)
+	s.closeConversationSteering(ctx, busyKey)
 	if chatErr != nil {
 		finishReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)
 		chainReason = locale.ErrorMessage(locale.FromContext(ctx), chatErr)
