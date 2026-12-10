@@ -22,6 +22,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  SendHorizontalIcon,
   Square,
   Trash2Icon,
   XIcon,
@@ -296,8 +297,8 @@ function Composer({
           </Button>
         )}
         {running && onSteer && shouldSteerOnSubmit(true, value) && (
-          <Button size="sm" variant="outline" onClick={onSteer} disabled={steerDisabled} title={swt("interface.m3008")}>
-            {swt("interface.m3007")}
+          <Button size="icon" variant="outline" onClick={onSteer} disabled={steerDisabled} title={swt("interface.m3008")} aria-label={swt("interface.m3007")}>
+            <SendHorizontalIcon className="size-4" />
           </Button>
         )}
         {running ? (
