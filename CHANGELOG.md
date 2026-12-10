@@ -2,7 +2,7 @@
 
 This is the translated upstream ARTEX history from baseline `160fe13`, preserving its original dates, contributors and technical history. These entries are not ARTEX releases. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [2.3.4] - 2026-12-10
+## Latest changes
 
 ### Added
 - Finding Chat action: finding details now open a one-shot chat draft with canonical finding context, localized prompts and no automatic retest or target action.
@@ -13,7 +13,7 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 - Streaming chat output now keeps the transcript pinned to the latest message while the agent is running.
 - Steering lifecycle hardening prevents admission/stop races, stale-run persistence collisions, duplicate or lost guidance, budget bypasses, false undelivered notices and duplicate assistant answers.
 
-## Latest changes
+## [2.3.3] - 2026-12-09
 
 ### Added
 - Permanent API key deletion: Settings now offers a **Delete permanently** action beside Revoke, with an explicit warning that the key stops working at once and its revocation record is not kept. `DELETE /api/api-keys/{id}/permanent` is owner-only (administrator JWT; API keys stay rejected), accepts active and already-revoked keys, removes the row from list responses, and authentication rejects the credential on its next request. Revoke keeps its auditable semantics. English and Traditional Chinese labels cover the warning, pending and failure states.
