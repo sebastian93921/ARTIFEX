@@ -147,6 +147,54 @@ func (s *Server) chainAnalysisTools(langs ...locale.Lang) []actool.CoreTool {
 				}
 				return jsonResult(payload)
 			}),
+		wrTool("add_chain_findings", locale.Text(lang, "Optional only when the operator started with no related findings: search existing findings and add the relevant ones to this analysis before mapping links. It cannot add targets or findings outside the database, and it cannot widen an operator-selected chain."),
+			objSchema(map[string]any{
+				"finding_ids": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "integer"},
+					"minItems":    1,
+					"maxItems":    db.MaxChainAnalysisFindings - 1,
+					"description": locale.Text(lang, "Existing finding IDs to add; only when the analysis has no related findings selected"),
+				},
+			}, "finding_ids"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+				var req struct {
+					FindingIDs []json.RawMessage `json:"finding_ids"`
+				}
+				if err := json.Unmarshal(in, &req); err != nil {
+					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
+				}
+				findingIDs, invalid := parseFindingIDList(req.FindingIDs)
+				if len(invalid) > 0 {
+					return actool.Errorf(locale.Text(locale.FromContext(ctx), "Invalid finding ID: %s", strings.Join(invalid, ", "))), nil
+				}
+				convID := intercept.ConvIDFromContext(ctx)
+				if convID <= 0 {
+					return actool.Errorf(locale.Text(locale.FromContext(ctx), "This tool can only be used inside a chain-analysis conversation")), nil
+				}
+				runConvID, runAgentKey, ok := db.ParseConversationSession(agent.RunInfoFrom(ctx).SessionID)
+				if !ok || runConvID != convID || (runAgentKey != "" && runAgentKey != db.ChainAnalystAgentKey) {
+					return actool.Errorf(locale.Text(locale.FromContext(ctx), "Only the chain analyst can add findings to this analysis")), nil
+				}
+				c, err := s.m.pg.GetConversation(convID)
+				if err != nil {
+					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
+				}
+				if c == nil || c.AgentKey != db.ChainAnalystAgentKey {
+					return actool.Errorf(locale.Text(locale.FromContext(ctx), "Only the chain analyst can add findings to this analysis")), nil
+				}
+				added, all, err := s.m.pg.AddChainFindings(ctx, convID, findingIDs)
+				if err != nil {
+					return actool.Errorf(locale.ErrorMessage(locale.FromContext(ctx), err)), nil
+				}
+				if len(added) == 0 {
+					return actool.Errorf(locale.Text(locale.FromContext(ctx), "Select at least one existing finding to add")), nil
+				}
+				return jsonResult(map[string]any{
+					"added_finding_ids": added,
+					"finding_ids":       all,
+					"note":              locale.Text(locale.FromContext(ctx), "Call get_chain_analysis_context to reload the expanded snapshots before mapping links."),
+				})
+			}),
 		wrTool("save_chain_analysis_result", locale.Text(lang, "Save the advisory chain conclusion for this conversation: the ordered links with status verified/potential/blocked, the unresolved preconditions, the severity rationale based on demonstrated end impact, a summary and optionally the published report path. The platform never changes finding severity or status from this result."),
 			objSchema(map[string]any{
 				"links": map[string]any{

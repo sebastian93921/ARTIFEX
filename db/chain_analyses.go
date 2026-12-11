@@ -220,7 +220,7 @@ func chainFindingRefList(ids []int64) string {
 // snapshots; the operator's notes are appended verbatim.
 func chainInitialMessage(lang locale.Lang, a *ChainAnalysis, snapshots []ChainFindingSnapshot) string {
 	var b strings.Builder
-	b.WriteString(locale.Text(lang, "Correlate the findings below into one attack chain. Use get_chain_analysis_context to reload the stored snapshots, and search_findings for related findings the selection missed. Only existing in-scope findings and their stored evidence are in scope: never probe new targets, invent missing links, or change a finding's severity or status. Classify every proposed link as verified (evidence shows the precondition is met), potential (plausible but unconfirmed), or blocked (precondition unmet). Queue a retest only for findings selected for this analysis when a link needs live confirmation, then collect its verdict and evidence. Base the overall severity on the attack path's demonstrated end impact, not automatically on the highest individual severity."))
+	b.WriteString(locale.Text(lang, "Correlate the findings below into one attack chain. Use get_chain_analysis_context to reload the stored snapshots, and search_findings for related findings the selection missed. If the selection contains only the source finding, use search_findings and add the relevant existing findings with add_chain_findings before mapping links; never add findings when the operator selected related findings. Only existing in-scope findings and their stored evidence are in scope: never probe new targets, invent missing links, or change a finding's severity or status. Classify every proposed link as verified (evidence shows the precondition is met), potential (plausible but unconfirmed), or blocked (precondition unmet). Queue a retest only for findings selected for this analysis when a link needs live confirmation, then collect its verdict and evidence. Base the overall severity on the attack path's demonstrated end impact, not automatically on the highest individual severity."))
 	if a.Notes != "" {
 		b.WriteString(locale.Text(lang, "\n\nOperator notes for this analysis:\n") + a.Notes)
 	}
@@ -340,6 +340,86 @@ func (d *DB) ChainAnalysisContext(ctx context.Context, conversationID int64) (*C
 	}
 	snapshots, err := loadChainSnapshots(ctx, d, a.FindingIDs)
 	return a, snapshots, err
+}
+
+// AddChainFindings expands a source-only analysis with existing related
+// findings. It is allowed only before any related finding was selected, so an
+// operator selection is never silently widened.
+func (d *DB) AddChainFindings(ctx context.Context, conversationID int64, findingIDs []int64) ([]int64, []int64, error) {
+	if conversationID <= 0 {
+		return nil, nil, locale.NewError("This conversation has no chain analysis; start one from finding details")
+	}
+	if len(findingIDs) == 0 {
+		return nil, nil, locale.NewError("Select at least one existing finding to add")
+	}
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+
+	var raw []byte
+	var status string
+	var hasResult bool
+	err = tx.QueryRowContext(ctx, `SELECT finding_ids, status, (result IS NOT NULL) FROM chain_analyses
+		WHERE conversation_id=$1 FOR UPDATE`, conversationID).Scan(&raw, &status, &hasResult)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, locale.NewError("This conversation has no chain analysis; start one from finding details")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if (status != "pending" && status != "running") || hasResult {
+		return nil, nil, locale.NewError("This chain analysis has ended; start a new analysis from finding details")
+	}
+	var existing []int64
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &existing); err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(existing) != 1 {
+		return nil, nil, locale.NewError("Related findings were already selected for this analysis; start a new analysis to change the selection")
+	}
+
+	seen := map[int64]bool{existing[0]: true}
+	added := make([]int64, 0, len(findingIDs))
+	for _, id := range findingIDs {
+		if id <= 0 {
+			return nil, nil, locale.NewError("Finding IDs must be positive")
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		added = append(added, id)
+	}
+	if len(added) == 0 {
+		return nil, nil, locale.NewError("Select at least one existing finding to add")
+	}
+	if len(existing)+len(added) > MaxChainAnalysisFindings {
+		return nil, nil, locale.Errorf("A chain analysis covers at most %d findings", MaxChainAnalysisFindings)
+	}
+	var found int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM findings WHERE id = ANY($1::bigint[])`, added).Scan(&found); err != nil {
+		return nil, nil, err
+	}
+	if found != len(added) {
+		return nil, nil, locale.NewError("One or more selected findings do not exist")
+	}
+
+	all := append(append([]int64{}, existing...), added...)
+	raw, err = json.Marshal(all)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE chain_analyses SET finding_ids=$2::jsonb WHERE conversation_id=$1`, conversationID, string(raw)); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return added, all, nil
 }
 
 // StartChainAnalysis moves a pending analysis to running. A replay returns false

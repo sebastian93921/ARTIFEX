@@ -31,6 +31,138 @@ func chainDB(t *testing.T) (*DB, []int64) {
 	return d, ids
 }
 
+func TestChainAnalysisAddsFindingsOnlyWhenSourceOnly(t *testing.T) {
+	d, ids := chainDB(t)
+	ctx := t.Context()
+	a, c, _, err := d.CreateChainAnalysis(ctx, ids[0], nil, "", []string{ChainAnalystAgentKey, "pentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.FindingIDs) != 1 {
+		t.Fatalf("source-only selection = %v", a.FindingIDs)
+	}
+	added, all, err := d.AddChainFindings(ctx, c.ID, []int64{ids[1], ids[2], ids[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 2 || len(all) != 3 || all[0] != ids[0] || all[1] != ids[1] || all[2] != ids[2] {
+		t.Fatalf("added=%v all=%v", added, all)
+	}
+	if _, snapshots, err := d.ChainAnalysisContext(ctx, c.ID); err != nil || len(snapshots) != 3 {
+		t.Fatalf("snapshots=%d err=%v", len(snapshots), err)
+	}
+	if _, _, err := d.AddChainFindings(ctx, c.ID, []int64{ids[1]}); err == nil {
+		t.Fatal("a second expansion should be refused once related findings are selected")
+	}
+	if err := d.FinishChainAnalysis(a.ID, "stopped", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A source-only analysis must still validate every provided ID.
+	invalid, invalidConv, _, err := d.CreateChainAnalysis(ctx, ids[0], nil, "", []string{ChainAnalystAgentKey, "pentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.AddChainFindings(ctx, invalidConv.ID, []int64{ids[2], 999999999}); err == nil {
+		t.Fatal("a non-existent finding should be refused")
+	}
+	if got, _ := d.ChainAnalysisForConversation(ctx, invalidConv.ID); got == nil || len(got.FindingIDs) != 1 {
+		t.Fatalf("refused addition changed selection: %+v", got)
+	}
+	if err := d.FinishChainAnalysis(invalid.ID, "stopped", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, input := range [][]int64{{}, {0}, {-1}} {
+		bad, badConv, _, err := d.CreateChainAnalysis(ctx, ids[0], nil, "", []string{ChainAnalystAgentKey, "pentest"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := d.AddChainFindings(ctx, badConv.ID, input); err == nil {
+			t.Fatalf("invalid input %v was accepted", input)
+		}
+		if err := d.FinishChainAnalysis(bad.ID, "stopped", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	noop, noopConv, _, err := d.CreateChainAnalysis(ctx, ids[0], nil, "", []string{ChainAnalystAgentKey, "pentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.AddChainFindings(ctx, noopConv.ID, []int64{ids[0]}); err == nil {
+		t.Fatal("adding only the source finding should be refused")
+	}
+	if err := d.FinishChainAnalysis(noop.ID, "stopped", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A saved conclusion freezes the selection even while the run is still
+	// marked running.
+	sealed, sealedConv, _, err := d.CreateChainAnalysis(ctx, ids[0], nil, "", []string{ChainAnalystAgentKey, "pentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.StartChainAnalysis(ctx, sealed.ID); err != nil || !ok {
+		t.Fatalf("start=%t err=%v", ok, err)
+	}
+	if err := d.SaveChainAnalysisResult(ctx, sealedConv.ID, json.RawMessage(`{"links":[],"summary":"complete"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.AddChainFindings(ctx, sealedConv.ID, []int64{ids[1]}); err == nil {
+		t.Fatal("selection changed after the conclusion was saved")
+	}
+	if err := d.FinishChainAnalysis(sealed.ID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// An ended analysis cannot be expanded.
+	ended, endedConv, _, err := d.CreateChainAnalysis(ctx, ids[0], nil, "", []string{ChainAnalystAgentKey, "pentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishChainAnalysis(ended.ID, "stopped", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.AddChainFindings(ctx, endedConv.ID, []int64{ids[1]}); err == nil {
+		t.Fatal("an ended analysis was expanded")
+	}
+
+	// The 10-finding cap is inclusive of the source.
+	extra := make([]int64, 0, 8)
+	for i := 0; i < 8; i++ {
+		id, err := d.AddFinding(0, 0, "chain-extra", "Chain extra", "low", "summary", "evidence", "chain-test", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		extra = append(extra, id)
+	}
+	capped, cappedConv, _, err := d.CreateChainAnalysis(ctx, ids[0], nil, "", []string{ChainAnalystAgentKey, "pentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.AddChainFindings(ctx, cappedConv.ID, append([]int64{ids[1], ids[2]}, extra...)); err == nil {
+		t.Fatal("11 findings were accepted")
+	}
+	if _, all, err := d.AddChainFindings(ctx, cappedConv.ID, append([]int64{ids[1], ids[2]}, extra[:7]...)); err != nil || len(all) != 10 {
+		t.Fatalf("9 related findings: all=%v err=%v", all, err)
+	}
+	if err := d.FinishChainAnalysis(capped.ID, "stopped", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	explicit, explicitConv, _, err := d.CreateChainAnalysis(ctx, ids[0], []int64{ids[1]}, "", []string{ChainAnalystAgentKey, "pentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(explicit.FindingIDs) != 2 {
+		t.Fatalf("explicit selection = %v", explicit.FindingIDs)
+	}
+	if _, _, err := d.AddChainFindings(ctx, explicitConv.ID, []int64{ids[2]}); err == nil {
+		t.Fatal("an operator-selected chain must not be widened")
+	}
+}
+
 func TestChainAnalysisCreateSnapshotsSelection(t *testing.T) {
 	d, ids := chainDB(t)
 	ctx := t.Context()

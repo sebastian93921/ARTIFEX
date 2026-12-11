@@ -5,8 +5,8 @@ package locale
 func init() {
 	RegisterZH("Chain analysis #%d · %s", "鏈路分析 #%d · %s")
 	RegisterZH("Analyze the chain across findings %s", "分析 %s 之間的弱點鏈路")
-	RegisterZH("Correlate the findings below into one attack chain. Use get_chain_analysis_context to reload the stored snapshots, and search_findings for related findings the selection missed. Only existing in-scope findings and their stored evidence are in scope: never probe new targets, invent missing links, or change a finding's severity or status. Classify every proposed link as verified (evidence shows the precondition is met), potential (plausible but unconfirmed), or blocked (precondition unmet). Queue a retest only for findings selected for this analysis when a link needs live confirmation, then collect its verdict and evidence. Base the overall severity on the attack path's demonstrated end impact, not automatically on the highest individual severity.",
-		"將下列漏洞關聯成一條攻擊鏈。以 get_chain_analysis_context 重新讀取既有快照，並用 search_findings 尋找選取範圍外的相關漏洞。只有這些既有漏洞及其既有證據在範圍內：不要探測新目標、不要憑空補上鏈路，也不要變更任何漏洞的嚴重度或狀態。將每條鏈路分類為 verified（證據顯示前提已滿足）、potential（合理但未證實）或 blocked（前提未滿足）。只有當某條鏈路需要現場確認時，才可對本次分析選取的漏洞排入複測，然後收集其結論與證據。整體嚴重度應依攻擊路徑已證明的最終影響判定，而不是自動採用單一漏洞的最高嚴重度。")
+	RegisterZH("Correlate the findings below into one attack chain. Use get_chain_analysis_context to reload the stored snapshots, and search_findings for related findings the selection missed. If the selection contains only the source finding, use search_findings and add the relevant existing findings with add_chain_findings before mapping links; never add findings when the operator selected related findings. Only existing in-scope findings and their stored evidence are in scope: never probe new targets, invent missing links, or change a finding's severity or status. Classify every proposed link as verified (evidence shows the precondition is met), potential (plausible but unconfirmed), or blocked (precondition unmet). Queue a retest only for findings selected for this analysis when a link needs live confirmation, then collect its verdict and evidence. Base the overall severity on the attack path's demonstrated end impact, not automatically on the highest individual severity.",
+		"將下列漏洞關聯成一條攻擊鏈。以 get_chain_analysis_context 重新讀取既有快照，並用 search_findings 尋找選取範圍外的相關漏洞。若只選取來源漏洞，請用 search_findings 尋找相關既有漏洞，並在建立鏈路前以 add_chain_findings 加入；若操作者已選取相關漏洞，請勿再加入。只有這些既有漏洞及其既有證據在範圍內：不要探測新目標、不要憑空補上鏈路，也不要變更任何漏洞的嚴重度或狀態。將每條鏈路分類為 verified（證據顯示前提已滿足）、potential（合理但未證實）或 blocked（前提未滿足）。只有當某條鏈路需要現場確認時，才可對本次分析選取的漏洞排入複測，然後收集其結論與證據。整體嚴重度應依攻擊路徑已證明的最終影響判定，而不是自動採用單一漏洞的最高嚴重度。")
 	RegisterZH("Operator notes for this analysis:\n", "本次分析的操作者備註：\n")
 	RegisterZH(" (source)", "（來源）")
 	RegisterZH("Title: ", "標題：")
@@ -76,4 +76,13 @@ func init() {
 	RegisterZH("Chain Vulnerability Analyst", "鏈路弱點分析師")
 	RegisterZH("Correlates existing findings, assets, traffic and task evidence into an attack chain with verified, potential and blocked links; advisory severity based on demonstrated end impact.", "關聯既有漏洞、資產、流量與任務證據，整理出攻擊鏈並區分已驗證、可能與受阻鏈路；嚴重度依已證明的最終影響提供建議。")
 	RegisterZH("Correlate the findings selected for this chain analysis. Read them with get_chain_analysis_context, map the link preconditions, and save the advisory conclusion with save_chain_analysis_result. Do not probe new targets or change any finding.", "關聯本次鏈路分析選取的漏洞：以 get_chain_analysis_context 讀取，對應鏈路前提，並以 save_chain_analysis_result 儲存建議結論。不要探測新目標或變更任何漏洞。")
+	RegisterZH("Select at least one existing finding to add", "請至少選取一個既有漏洞加入")
+	RegisterZH("Finding IDs must be positive", "漏洞 ID 必須為正整數")
+	RegisterZH("Related findings were already selected for this analysis; start a new analysis to change the selection", "本次分析已選取相關漏洞；若要變更選取範圍，請重新啟動分析")
+	RegisterZH("This chain analysis has ended; start a new analysis from finding details", "此鏈路分析已結束；請從漏洞詳情重新啟動分析")
+	RegisterZH("Only the chain analyst can add findings to this analysis", "只有鏈路分析 Agent 可以為此分析加入漏洞")
+	RegisterZH("This tool can only be used inside a chain-analysis conversation", "此工具只能在鏈路分析對話中使用")
+	RegisterZH("Optional only when the operator started with no related findings: search existing findings and add the relevant ones to this analysis before mapping links. It cannot add targets or findings outside the database, and it cannot widen an operator-selected chain.", "僅供操作者未選取相關漏洞時使用：搜尋既有漏洞，並在建立鏈路前將相關漏洞加入本次分析。它不能新增資料庫以外的目標或漏洞，也不能擴大操作者已選取的鏈路。")
+	RegisterZH("Call get_chain_analysis_context to reload the expanded snapshots before mapping links.", "建立鏈路前，請先呼叫 get_chain_analysis_context 重新載入擴充後的快照。")
+	RegisterZH("Existing finding IDs to add; only when the analysis has no related findings selected", "要加入的既有漏洞 ID；僅當本次分析尚未選取相關漏洞時使用")
 }

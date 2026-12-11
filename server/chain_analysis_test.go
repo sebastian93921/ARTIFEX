@@ -167,7 +167,7 @@ func TestChainAnalystSeededAndVisibleInRegistry(t *testing.T) {
 	if !slices.ContainsFunc(registry, func(candidate *db.Agent) bool { return candidate.Key == db.ChainAnalystAgentKey }) {
 		t.Fatal("chain analyst is not visible to the chat/A2A registry")
 	}
-	for _, key := range []string{"get_chain_analysis_context", "save_chain_analysis_result", "search_findings", "queue_finding_retests", "collect_finding_retest_results"} {
+	for _, key := range []string{"get_chain_analysis_context", "add_chain_findings", "save_chain_analysis_result", "search_findings", "queue_finding_retests", "collect_finding_retest_results"} {
 		tool, err := f.s.m.pg.GetTool(key)
 		if err != nil || tool == nil || !tool.Enabled || !slices.Contains(tool.Agents, db.ChainAnalystAgentKey) {
 			t.Fatalf("tool %s not enabled and bound: %+v %v", key, tool, err)
@@ -286,6 +286,55 @@ func TestChainAnalysisParticipantAndScopeValidation(t *testing.T) {
 	waitChainIdle(t, f.s)
 }
 
+func TestChainAnalysisAutoAddsFindingsWhenSourceOnly(t *testing.T) {
+	f := newChainServer(t)
+	source, related, outside := f.ids[0], f.ids[1], f.ids[2]
+	analysis, conv, _, err := f.s.m.pg.CreateChainAnalysis(t.Context(), source, nil, "", []string{db.ChainAnalystAgentKey, "pentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.s.m.pg.StartChainAnalysis(t.Context(), analysis.ID); err != nil || !ok {
+		t.Fatalf("start=%t err=%v", ok, err)
+	}
+	ctx := agent.WithRunInfo(intercept.WithConvID(t.Context(), conv.ID),
+		agent.RunInfo{SessionID: multiAgentSessionID(conv.ID, db.ChainAnalystAgentKey)})
+	add := f.s.chainAnalysisTools()[1]
+	if res, err := add.Call(intercept.WithConvID(t.Context(), conv.ID), json.RawMessage(fmt.Sprintf(`{"finding_ids":[%d]}`, related)), nil); err != nil || !res.IsError {
+		t.Fatalf("missing run identity accepted: %v %s", err, res.Flatten())
+	}
+	specialistCtx := agent.WithRunInfo(intercept.WithConvID(t.Context(), conv.ID),
+		agent.RunInfo{SessionID: multiAgentSessionID(conv.ID, "pentest")})
+	if res, err := add.Call(specialistCtx, json.RawMessage(fmt.Sprintf(`{"finding_ids":[%d]}`, related)), nil); err != nil || !res.IsError {
+		t.Fatalf("specialist run accepted: %v %s", err, res.Flatten())
+	}
+	if res, err := add.Call(ctx, json.RawMessage(fmt.Sprintf(`{"finding_ids":[%d]}`, source)), nil); err != nil || !res.IsError {
+		t.Fatalf("source-only add accepted: %v %s", err, res.Flatten())
+	}
+	if res, err := add.Call(ctx, json.RawMessage(fmt.Sprintf(`{"finding_ids":["%d","%d"]}`, related, outside)), nil); err != nil || res.IsError {
+		t.Fatalf("add findings: %v %s", err, res.Flatten())
+	}
+	sealed, err := f.s.m.pg.ChainAnalysisForConversation(t.Context(), conv.ID)
+	if err != nil || sealed == nil || len(sealed.FindingIDs) != 3 {
+		t.Fatalf("selection=%v err=%v", sealed, err)
+	}
+	if res, err := add.Call(ctx, json.RawMessage(fmt.Sprintf(`{"finding_ids":[%d]}`, outside)), nil); err != nil || !res.IsError {
+		t.Fatalf("second expansion accepted: %v %s", err, res.Flatten())
+	}
+	if err := f.s.m.pg.FinishChainAnalysis(analysis.ID, "stopped", "test"); err != nil {
+		t.Fatal(err)
+	}
+	explicit, explicitConv, _, err := f.s.m.pg.CreateChainAnalysis(t.Context(), source, []int64{related}, "", []string{db.ChainAnalystAgentKey, "pentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = explicit
+	explicitCtx := agent.WithRunInfo(intercept.WithConvID(t.Context(), explicitConv.ID),
+		agent.RunInfo{SessionID: multiAgentSessionID(explicitConv.ID, db.ChainAnalystAgentKey)})
+	if res, err := add.Call(explicitCtx, json.RawMessage(fmt.Sprintf(`{"finding_ids":[%d]}`, outside)), nil); err != nil || !res.IsError {
+		t.Fatalf("operator-selected chain widened: %v %s", err, res.Flatten())
+	}
+}
+
 func TestChainAnalysisNoUnconfirmedExecution(t *testing.T) {
 	f := newChainServer(t)
 	source, related, outside := f.ids[0], f.ids[1], f.ids[2]
@@ -308,7 +357,7 @@ func TestChainAnalysisNoUnconfirmedExecution(t *testing.T) {
 	phase1Ctx := agent.WithRunInfo(ctx, agent.RunInfo{SessionID: multiAgentSessionID(conv.ID, db.ChainAnalystAgentKey)})
 	// A conclusion naming an unselected finding is refused.
 	bad := json.RawMessage(fmt.Sprintf(`{"links":[{"from_finding_id":%d,"to_finding_id":%d,"status":"verified","evidence":"x"}],"severity":{"rationale":"r"},"summary":"s"}`, source, outside))
-	res, err := f.s.chainAnalysisTools()[1].Call(saveCtx, bad, nil)
+	res, err := f.s.chainAnalysisTools()[2].Call(saveCtx, bad, nil)
 	if err != nil || !res.IsError {
 		t.Fatalf("out-of-scope link accepted: %v %s", err, res.Flatten())
 	}
@@ -321,13 +370,13 @@ func TestChainAnalysisNoUnconfirmedExecution(t *testing.T) {
 		`{"links":[],"severity":{"recommended":"high","rationale":"r"},"summary":"s"}`,
 		`{"links":[],"summary":" "}`,
 	} {
-		res, err := f.s.chainAnalysisTools()[1].Call(saveCtx, json.RawMessage(body), nil)
+		res, err := f.s.chainAnalysisTools()[2].Call(saveCtx, json.RawMessage(body), nil)
 		if err != nil || !res.IsError {
 			t.Fatalf("invalid conclusion accepted: %s %v %s", body, err, res.Flatten())
 		}
 	}
 	// The evidence pass has no adjudication marker, so it cannot lock Phase 3 out.
-	if res, err := f.s.chainAnalysisTools()[1].Call(phase1Ctx, json.RawMessage(`{"links":[],"severity":{"rationale":"early"},"summary":"sealed too early"}`), nil); err != nil || !res.IsError {
+	if res, err := f.s.chainAnalysisTools()[2].Call(phase1Ctx, json.RawMessage(`{"links":[],"severity":{"rationale":"early"},"summary":"sealed too early"}`), nil); err != nil || !res.IsError {
 		t.Fatalf("phase 1 sealed the conclusion: %v %s", err, res.Flatten())
 	}
 	if sealed, _ := f.s.m.pg.ChainAnalysisForConversation(t.Context(), conv.ID); sealed.Result != nil {
@@ -338,11 +387,11 @@ func TestChainAnalysisNoUnconfirmedExecution(t *testing.T) {
 		t.Fatal("chain context accepted outside a conversation")
 	}
 	// A valid conclusion saves once; a different second one is refused.
-	res, err = f.s.chainAnalysisTools()[1].Call(saveCtx, json.RawMessage(`{"links":[],"severity":{"rationale":"no path"},"summary":"no chain demonstrated"}`), nil)
+	res, err = f.s.chainAnalysisTools()[2].Call(saveCtx, json.RawMessage(`{"links":[],"severity":{"rationale":"no path"},"summary":"no chain demonstrated"}`), nil)
 	if err != nil || res.IsError {
 		t.Fatalf("valid conclusion refused: %v %s", err, res.Flatten())
 	}
-	res, err = f.s.chainAnalysisTools()[1].Call(saveCtx, json.RawMessage(`{"links":[],"severity":{"rationale":"different"},"summary":"different"}`), nil)
+	res, err = f.s.chainAnalysisTools()[2].Call(saveCtx, json.RawMessage(`{"links":[],"severity":{"rationale":"different"},"summary":"different"}`), nil)
 	if err != nil || !res.IsError {
 		t.Fatalf("second conclusion accepted: %v %s", err, res.Flatten())
 	}
@@ -385,7 +434,7 @@ func TestChainAnalysisToolsReachTheAnalystThroughHostPipeline(t *testing.T) {
 	wireAgentAugment(pg, t.TempDir(), s.hostTools)
 	wireTools(pg, nil)
 
-	chainToolNames := []string{"get_chain_analysis_context", "save_chain_analysis_result",
+	chainToolNames := []string{"get_chain_analysis_context", "add_chain_findings", "save_chain_analysis_result",
 		"search_findings", "queue_finding_retests", "collect_finding_retest_results"}
 	tools, _, cleanup := agent.AugmentTools(context.Background(), db.ChainAnalystAgentKey, actool.DefaultTools())
 	cleanup()
@@ -443,7 +492,7 @@ func TestChainAnalysisRunIsAnalysisOnly(t *testing.T) {
 			t.Fatalf("analysis-only run was offered %s: %v", name, offered)
 		}
 	}
-	if !offered["get_chain_analysis_context"] || !offered["save_chain_analysis_result"] {
+	if !offered["get_chain_analysis_context"] || !offered["add_chain_findings"] || !offered["save_chain_analysis_result"] {
 		t.Fatalf("chain tools missing from the analysis-only run: %v", offered)
 	}
 }
