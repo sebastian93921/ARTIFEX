@@ -115,7 +115,15 @@ func TestMultiAgentTurnOrderPhasesAndForwarding(t *testing.T) {
 	if strings.Contains(review.prompt, "EVIDENCE-FROM-alpha-evidence") {
 		t.Fatal("review pass forwards the participant's own evidence")
 	}
+	for _, call := range calls[:6] {
+		if !strings.Contains(call.prompt, "Do not write files") {
+			t.Fatalf("%s pass does not reserve the deliverable for the adjudicator", call.phase)
+		}
+	}
 	adj := calls[6]
+	if strings.Contains(adj.prompt, "Do not write files") {
+		t.Fatal("adjudication prompt tells the author not to write the deliverable")
+	}
 	for _, want := range []string{
 		"EVIDENCE-FROM-alpha-evidence", "EVIDENCE-FROM-beta-evidence", "EVIDENCE-FROM-gamma-evidence",
 		"EVIDENCE-FROM-alpha-review", "EVIDENCE-FROM-beta-review", "EVIDENCE-FROM-gamma-review",

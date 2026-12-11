@@ -283,7 +283,14 @@ func participantRoster(participants []*db.Agent) string {
 // evidencePrompt asks one participant for its independent, evidence-based view.
 func evidencePrompt(lang locale.Lang, self *db.Agent, participants []*db.Agent, msg string) string {
 	return locale.Text(lang, "[Joint conversation · evidence pass]\nParticipants: %s. You are %s (%s).\nGive your own evidence-based assessment of the request below: what you verified from the available evidence, what you cannot confirm, and your severity or retest view with the reasoning behind it. Do not speculate beyond evidence; name what is missing. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s",
-		participantRoster(participants), self.Name, self.Key, msg)
+		participantRoster(participants), self.Name, self.Key, msg) + jointParticipantBoundary(lang)
+}
+
+// jointParticipantBoundary keeps evidence and review participants from trying to
+// perform the adjudicator's file/result actions when the original request names
+// deliverables they cannot access.
+func jointParticipantBoundary(lang locale.Lang) string {
+	return locale.Text(lang, "\n\n── Phase boundary ──\nIn this phase, you are an evidence/review participant, not the author. Do not write files, publish artifacts, or save the final conclusion (including save_chain_analysis_result or record_finding_retest_result), even if the request asks for it. Return your evidence or review as text; the adjudicator saves the deliverable.")
 }
 
 // reviewPrompt forwards the other participants' bounded evidence and asks for a
@@ -299,7 +306,7 @@ func reviewPrompt(lang locale.Lang, self *db.Agent, participants []*db.Agent, ev
 		}
 	}
 	return locale.Text(lang, "[Joint conversation · review pass]\nParticipants: %s. You are %s (%s).\nBelow is the evidence pass from the other participants. Confirm what holds, contest what does not, and state which evidence would settle each disagreement. Do not repeat your whole report. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s\n\n── Other participants' evidence ──\n%s",
-		participantRoster(participants), self.Name, self.Key, msg, others.String())
+		participantRoster(participants), self.Name, self.Key, msg, others.String()) + jointParticipantBoundary(lang)
 }
 
 // adjudicationPrompt asks the primary participant for the joint assessment.

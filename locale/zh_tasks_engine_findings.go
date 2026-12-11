@@ -274,6 +274,8 @@ func init() {
 		"[聯合對話 · 審閱階段]\n參與者：%s。你是 %s（%s）。\n以下是其他參與者的證據階段內容。請確認成立的部分、反駁不成立的部分，並指出何種證據可以解決每一項分歧。不要重複整份報告。回覆開頭請先寫一行標明本階段與你的 Agent 名稱。\n\n── 請求 ──\n%s\n\n── 其他參與者的證據 ──\n%s")
 	RegisterZH("[Joint conversation · adjudication]\nParticipants: %s. You are %s (%s) and write the joint assessment.\nWeigh the evidence and reviews below and produce: 1) the agreed conclusions, 2) the points still unverified, 3) the final severity with its evidence-based rationale. Do not raise or lower severity on discussion alone — every change needs cited evidence. Start your reply with a line naming this phase and your agent name.\n\n── Request ──\n%s\n\n── Evidence and reviews ──\n%s",
 		"[聯合對話 · 裁決]\n參與者：%s。你是 %s（%s），負責撰寫聯合評估。\n請權衡以下證據與審閱意見並產出：1）共識結論，2）仍未驗證的重點，3）最終嚴重性及其證據依據。不得僅因討論而調升或調降嚴重性——任何變更都必須引用證據。回覆開頭請先寫一行標明本階段與你的 Agent 名稱。\n\n── 請求 ──\n%s\n\n── 證據與審閱 ──\n%s")
+	RegisterZH("\n\n── Phase boundary ──\nIn this phase, you are an evidence/review participant, not the author. Do not write files, publish artifacts, or save the final conclusion (including save_chain_analysis_result or record_finding_retest_result), even if the request asks for it. Return your evidence or review as text; the adjudicator saves the deliverable.",
+		"\n\n── 階段界線 ──\n在此階段，你是證據／審查參與者，不是作者。即使請求要求，也不要寫入檔案、發佈產物或儲存最終結論（包括 save_chain_analysis_result 或 record_finding_retest_result）。請以文字回傳證據或審查，最終交付物由裁決者儲存。")
 	RegisterZH("\n\nSave the joint conclusion with record_finding_retest_result: the verdict must follow the evidence, and the evidence field must cover the checks performed by every participant.",
 		"\n\n請以 record_finding_retest_result 儲存聯合結論：結論必須依循證據，且 evidence 欄位必須涵蓋每位參與者實際執行的檢查。")
 	// --- server_conversations.go ---
