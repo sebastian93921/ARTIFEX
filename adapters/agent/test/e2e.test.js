@@ -83,6 +83,19 @@ test("write key: remote Streamable HTTP tool parity and the full task lifecycle"
   const finding = await call(client, "get_finding", { finding_id: findingID });
   assert.equal(finding.id, findingID);
   assert.match(finding.evidence, /SIMULATED/);
+  const updated = await call(client, "update_finding_status", {
+    finding_id: findingID, status: "confirmed", reason: "adapter E2E triage", expected_status: "pending",
+  });
+  assert.equal(updated.status, "confirmed");
+  assert.equal(updated.changed, true);
+  assert.equal(updated.notified, true);
+  const stale = await client.callTool({
+    name: "artifex_update_finding_status",
+    arguments: { finding_id: findingID, status: "fixed", reason: "stale guard", expected_status: "pending" },
+  });
+  assert.equal(stale.isError, true);
+  assert.match(stale.content[0].text, /HTTP 409/);
+  assert.equal((await call(client, "get_finding", { finding_id: findingID })).status, "confirmed");
   assert.equal((await call(client, "list_findings", { task_id: created.id })).total, 0);
 });
 
@@ -90,11 +103,13 @@ test("read key: writes stay hidden even when the caller spoofs the scope header"
   const client = await connect(t, keys.read, { "X-Artifex-Mcp-Scopes": "mcp:read,mcp:write" });
   const { tools } = await client.listTools();
   assert.equal(tools.length, 6);
+  assert.ok(!tools.some((tool) => tool.name === "artifex_update_finding_status"));
   assert.ok(tools.every((tool) => tool.annotations.readOnlyHint));
   assert.equal(await call(client, "list_tasks", { limit: 1 }).then((r) => typeof r.total), "number");
   for (const [name, args] of [
     ["create_task", { description: "x", goal: "y" }],
     ["control_task", { task_id: "1", action: "pause" }],
+    ["update_finding_status", { finding_id: findingID, status: "fixed", reason: "read only" }],
   ]) {
     const result = await client.callTool({ name: `artifex_${name}`, arguments: args });
     assert.equal(result.isError, true);
@@ -118,7 +133,11 @@ test("credentials: missing, invalid, expired, revoked and tasks-only keys never 
 
 test("task ownership is enforced for API keys", async (t) => {
   const client = await connect(t, keys.read);
+  const writeClient = await connect(t, keys.write);
   await assert.rejects(call(client, "get_task", { task_id: foreignTaskID }), /HTTP 404/);
+  await assert.rejects(call(writeClient, "update_finding_status", {
+    finding_id: foreignFindingID, status: "fixed", reason: "foreign ownership",
+  }), /HTTP 404/);
   const listed = await call(client, "list_tasks", { limit: 100 });
   assert.ok(!listed.tasks.some((task) => task.id === foreignTaskID));
   // The exploration finding surface is owner-scoped too, for list and detail.

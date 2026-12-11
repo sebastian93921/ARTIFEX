@@ -2547,23 +2547,43 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, findingFromDB(f, s.resolveAssetIDs(f.AssetIDs)))
 }
 
+// maxFindingStatusBodyBytes bounds the small status-change payload before the
+// JSON decoder allocates for it.
+const maxFindingStatusBodyBytes = 16 << 10
+
 // patchFindingStatus applies an agent/MCP status transition with the required
 // audit reason and optional optimistic-concurrency guard.
 func (s *Server) patchFindingStatus(w http.ResponseWriter, r *http.Request) {
-	id := int64(atoiDefault(r.PathValue("id"), 0))
-	if id <= 0 {
+	rawID := r.PathValue("id")
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != rawID {
 		writeErr(w, 400, "bad finding id")
 		return
 	}
 	var body struct {
-		Status         string `json:"status"`
-		Reason         string `json:"reason"`
-		ExpectedStatus string `json:"expected_status"`
+		Status         string          `json:"status"`
+		Reason         string          `json:"reason"`
+		ExpectedStatus json.RawMessage `json:"expected_status"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxFindingStatusBodyBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, 413, "request body is too large")
+			return
+		}
 		writeErr(w, 400, locale.Text(responseLanguage(w), "bad json: ")+locale.ErrorMessage(responseLanguage(w), err))
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, 413, "request body is too large")
+			return
+		}
+		writeErr(w, 400, "unexpected trailing data")
 		return
 	}
 	status := strings.ToLower(strings.TrimSpace(body.Status))
@@ -2571,18 +2591,25 @@ func (s *Server) patchFindingStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, locale.Text(responseLanguage(w), "bad status: ")+body.Status)
 		return
 	}
-	expected := strings.ToLower(strings.TrimSpace(body.ExpectedStatus))
-	if expected != "" && !db.ValidFindingStatus(expected) {
-		writeErr(w, 400, locale.Text(responseLanguage(w), "bad expected_status: ")+body.ExpectedStatus)
-		return
+	expected := ""
+	if body.ExpectedStatus != nil {
+		if err := json.Unmarshal(body.ExpectedStatus, &expected); err != nil {
+			writeErr(w, 400, "expected_status must be a string")
+			return
+		}
+		expected = strings.ToLower(strings.TrimSpace(expected))
+		if !db.ValidFindingStatus(expected) {
+			writeErr(w, 400, locale.Text(responseLanguage(w), "bad expected_status: ")+string(body.ExpectedStatus))
+			return
+		}
 	}
 	reason := strings.TrimSpace(body.Reason)
 	if reason == "" {
 		writeErr(w, 400, "reason is required: record the evidence behind this status change")
 		return
 	}
-	if len([]rune(reason)) > maxFindingStatusReasonRunes {
-		writeErr(w, 400, fmt.Sprintf("reason is too long; keep it under %d characters", maxFindingStatusReasonRunes))
+	if err := validateFindingStatusReason(reason); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	f, err := s.m.pg.GetFinding(id)

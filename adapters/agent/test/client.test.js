@@ -107,7 +107,7 @@ test("timeouts, cancellation, malformed JSON and excessive responses fail explic
 test("Pi extension shares schemas and reports backend failures by throwing", async () => {
   const tools = [];
   extension({ registerTool: (tool) => tools.push(tool) });
-  assert.equal(tools.length, process.env.ARTIFEX_ALLOW_WRITES === "true" ? 8 : 6);
+  assert.equal(tools.length, process.env.ARTIFEX_ALLOW_WRITES === "true" ? 9 : 6);
   const task = tools.find((tool) => tool.name === "artifex_get_task");
   assert.equal(task.parameters.type, "object");
   await assert.rejects(task.execute("id", { task_id: "../settings" }), /Invalid/);

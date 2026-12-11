@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -492,7 +491,7 @@ func (s *Server) toolUpdateFindingStatus(langs ...locale.Lang) actool.CoreTool {
 				FindingID      json.RawMessage `json:"finding_id"`
 				Status         string          `json:"status"`
 				Reason         string          `json:"reason"`
-				ExpectedStatus string          `json:"expected_status"`
+				ExpectedStatus json.RawMessage `json:"expected_status"`
 			}
 			_ = json.Unmarshal(in, &a)
 			// Number-or-numeric-string parsing, same as every other ID argument.
@@ -504,16 +503,22 @@ func (s *Server) toolUpdateFindingStatus(langs ...locale.Lang) actool.CoreTool {
 			if !db.ValidFindingStatus(status) {
 				return actool.Errorf(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "Invalid status %q; use one of: %s"), a.Status, strings.Join(findingStatusNames(), ", "))), nil
 			}
-			expected := strings.ToLower(strings.TrimSpace(a.ExpectedStatus))
-			if expected != "" && !db.ValidFindingStatus(expected) {
-				return actool.Errorf(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "Invalid expected_status %q; use one of: %s"), a.ExpectedStatus, strings.Join(findingStatusNames(), ", "))), nil
+			expected := ""
+			if a.ExpectedStatus != nil {
+				if err := json.Unmarshal(a.ExpectedStatus, &expected); err != nil {
+					return actool.Errorf(locale.Text(locale.FromContext(ctx), "expected_status must be a string")), nil
+				}
+				expected = strings.ToLower(strings.TrimSpace(expected))
+				if !db.ValidFindingStatus(expected) {
+					return actool.Errorf(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "Invalid expected_status %q; use one of: %s"), string(a.ExpectedStatus), strings.Join(findingStatusNames(), ", "))), nil
+				}
 			}
 			reason := strings.TrimSpace(a.Reason)
 			if reason == "" {
 				return actool.Errorf(locale.Text(locale.FromContext(ctx), "reason is required: record the evidence behind this status change")), nil
 			}
-			if n := utf8.RuneCountInString(reason); n > maxFindingStatusReasonRunes {
-				return actool.Errorf(fmt.Sprintf(locale.Text(locale.FromContext(ctx), "reason is too long (%d characters); keep it under %d"), n, maxFindingStatusReasonRunes)), nil
+			if err := validateFindingStatusReason(reason); err != nil {
+				return actool.Errorf(locale.Text(locale.FromContext(ctx), err.Error())), nil
 			}
 			res, err := s.m.pg.UpdateFindingStatus(ctx, id, db.FindingStatusChange{Status: status, ExpectedStatus: expected, Reason: reason})
 			if err != nil {

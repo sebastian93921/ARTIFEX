@@ -459,6 +459,51 @@ func TestAPIKeyUpdateFindingStatus(t *testing.T) {
 	if w = keyRequest(t, h, "PATCH", path, k.Key, `{"status":"fixed"}`); w.Code != 400 {
 		t.Fatalf("missing reason: %d %s", w.Code, w.Body.String())
 	}
+	for _, body := range []string{
+		`{"status":"not-a-status","reason":"evidence"}`,
+		`{"status":"fixed","reason":"   "}`,
+		`{"status":"fixed","reason":"\u0000"}`,
+		`{"status":"fixed","reason":"evidence\u0007"}`,
+		`{"status":"fixed","reason":"evidence","expected_status":"not-a-status"}`,
+		`{"status":"fixed","reason":"evidence","expected_status":""}`,
+		`{"status":"fixed","reason":"evidence","expected_status":"   "}`,
+		`{"status":"fixed","reason":"evidence","expected_status":null}`,
+		`{"status":"fixed","reason":"evidence","extra":true}`,
+		`{"status":"fixed","reason":"evidence"} {}`,
+	} {
+		if w = keyRequest(t, h, "PATCH", path, k.Key, body); w.Code != 400 {
+			t.Fatalf("invalid body %s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	if got := findingStatus(t, s, fid); got != "confirmed" {
+		t.Fatalf("invalid input changed status: %q", got)
+	}
+	tooLong := fmt.Sprintf(`{"status":"fixed","reason":%q}`, strings.Repeat("x", maxFindingStatusReasonRunes+1))
+	if w = keyRequest(t, h, "PATCH", path, k.Key, tooLong); w.Code != 400 {
+		t.Fatalf("long reason: %d %s", w.Code, w.Body.String())
+	}
+	oversized := fmt.Sprintf(`{"status":"fixed","reason":%q}`, strings.Repeat("x", maxFindingStatusBodyBytes+1))
+	if w = keyRequest(t, h, "PATCH", path, k.Key, oversized); w.Code != 413 {
+		t.Fatalf("oversized body: %d %s", w.Code, w.Body.String())
+	}
+	trailingOversized := `{"status":"fixed","reason":"evidence"}` + strings.Repeat(" ", maxFindingStatusBodyBytes)
+	if w = keyRequest(t, h, "PATCH", path, k.Key, trailingOversized); w.Code != 413 {
+		t.Fatalf("oversized trailing body: %d %s", w.Code, w.Body.String())
+	}
+	unassignedID, err := s.m.pg.AddFinding(0, 0, "mcp-status", "Unassigned MCP status finding", "high", "summary", "evidence", "mcp-status-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w = keyRequest(t, h, "PATCH", fmt.Sprintf("/api/exploration/findings/%d/status", unassignedID), k.Key, `{"status":"fixed","reason":"evidence"}`); w.Code != 404 {
+		t.Fatalf("unassigned finding: %d %s", w.Code, w.Body.String())
+	}
+	nonCanonical := fmt.Sprintf("/api/exploration/findings/0%d/status", fid)
+	if w = keyRequest(t, h, "PATCH", nonCanonical, k.Key, `{"status":"fixed","reason":"evidence"}`); w.Code != 403 {
+		t.Fatalf("non-canonical API-key id: %d %s", w.Code, w.Body.String())
+	}
+	if w = keyRequest(t, h, "PATCH", nonCanonical, jwtToken, `{"status":"fixed","reason":"evidence"}`); w.Code != 400 {
+		t.Fatalf("non-canonical id: %d %s", w.Code, w.Body.String())
+	}
 	readKey := keyRequest(t, h, "POST", "/api/api-keys", jwtToken, `{"scopes":["mcp:read"]}`)
 	var rk struct{ Key string }
 	if err := json.Unmarshal(readKey.Body.Bytes(), &rk); err != nil || rk.Key == "" {

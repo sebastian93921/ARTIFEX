@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTools } from "../src/tools.js";
+import { createTools, executeTool } from "../src/tools.js";
 
 // POST /api/tasks decodes these fields with DisallowUnknownFields.
 const TASK_FIELDS = new Set([
@@ -27,4 +27,27 @@ test("artifex_update_finding_status is write-only and exposes the audit contract
   assert.deepEqual(Object.keys(update.schema.shape).sort(), ["expected_status", "finding_id", "reason", "status"]);
   assert.equal(update.annotations.readOnlyHint, false);
   assert.equal(update.annotations.destructiveHint, true);
+});
+
+test("artifex_update_finding_status rejects control characters and sends the documented PATCH", async () => {
+  const calls = [];
+  const client = {
+    config: { allowWrites: true },
+    request: async (path, options) => {
+      calls.push({ path, options });
+      return { changed: true };
+    },
+  };
+  const update = createTools(client).find((tool) => tool.name === "artifex_update_finding_status");
+  assert.throws(() => update.schema.parse({ finding_id: "1", status: "fixed", reason: "evidence\u0000" }));
+  assert.throws(() => update.schema.parse({ finding_id: "1", status: "fixed", reason: "evidence", expected_status: "" }));
+  await executeTool(update, { finding_id: "42", status: "confirmed", reason: "verified", expected_status: "pending" });
+  assert.deepEqual(calls, [{
+    path: "/api/exploration/findings/42/status",
+    options: {
+      method: "PATCH",
+      body: { status: "confirmed", reason: "verified", expected_status: "pending" },
+      signal: undefined,
+    },
+  }]);
 });

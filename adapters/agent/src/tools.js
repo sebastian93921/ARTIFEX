@@ -55,7 +55,7 @@ export function createTools(client) {
       tool("update_finding_status", "Update ARTIFEX finding status", "Change one finding's triage status with a required audit reason. Supply expected_status to guard against a concurrent change; a mismatch changes nothing.", {
         finding_id: id,
         status: findingStatus,
-        reason: z.string().trim().min(1).max(2000).describe("Required justification: the evidence behind this status change."),
+        reason: z.string().trim().min(1).max(2000).refine((value) => !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/.test(value), "reason must not contain control characters").describe("Required justification: the evidence behind this status change."),
         expected_status: findingStatus.optional().describe("Optional current status you expect; a mismatch changes nothing."),
       }, false, (args, signal) => client.request(`/api/exploration/findings/${args.finding_id}/status`, {
         method: "PATCH",

@@ -88,8 +88,13 @@ func TestUpdateFindingStatusToolRejectsInvalidInput(t *testing.T) {
 		"unknown status":     {"finding_id": fid, "status": "exploited", "reason": "why"},
 		"unknown expected":   {"finding_id": fid, "status": "confirmed", "expected_status": "nope", "reason": "why"},
 		"blank reason":       {"finding_id": fid, "status": "confirmed", "reason": "   "},
+		"nul reason":         {"finding_id": fid, "status": "confirmed", "reason": "why\x00"},
+		"control reason":     {"finding_id": fid, "status": "confirmed", "reason": "why\x07"},
 		"missing reason":     {"finding_id": fid, "status": "confirmed"},
 		"reason too long":    {"finding_id": fid, "status": "confirmed", "reason": long},
+		"empty expected":     {"finding_id": fid, "status": "confirmed", "reason": "why", "expected_status": ""},
+		"blank expected":     {"finding_id": fid, "status": "confirmed", "reason": "why", "expected_status": "   "},
+		"null expected":      {"finding_id": fid, "status": "confirmed", "reason": "why", "expected_status": nil},
 		"missing status":     {"finding_id": fid, "reason": "why"},
 		"missing finding id": {"status": "confirmed", "reason": "why"},
 	}
