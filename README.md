@@ -102,7 +102,7 @@ which saves you from collecting the same data twice:
 
 ## Installation
 
-See [INSTALL.md](INSTALL.md) for GHCR/source installation, exact-version deployment, upgrades, rollback, and the AI-agent deployment checklist.
+See [INSTALL.md](INSTALL.md) for GHCR/source installation, exact-version deployment, upgrades, rollback, and the AI-agent deployment checklist. AI agents should start with [INSTALL_PROMPT.md](INSTALL_PROMPT.md).
 
 ### GLM and other model providers
 

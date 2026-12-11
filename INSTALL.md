@@ -1,5 +1,9 @@
 # ARTIFEX installation and deployment
 
+> AI agents: read [INSTALL_PROMPT.md](INSTALL_PROMPT.md) first. It contains the
+> approval gates, intake questions, exact-version rules, verification, and report
+> template to follow.
+
 This guide covers Docker-based installation, upgrades, rollback, and the release workflow. For local development without Docker, see [Local development](#local-development).
 
 ## Choose an installation path
