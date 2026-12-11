@@ -237,6 +237,62 @@ func TestJointConversationAddsParticipantAndPreservesTags(t *testing.T) {
 	}
 }
 
+func TestDirectMentionIncludesEarlierConversationContext(t *testing.T) {
+	s, _ := newRetestServer(t)
+	mustTestAgent(t, s, "ctxauto", "Context Auto")
+	mustTestAgent(t, s, "ctxpentest", "Context Pentest")
+	var seen []string
+	setRetestProvider(s, retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		seen = append(seen, classifyCall(t, req).prompt)
+		return textReply("ok")
+	}})
+	c, err := s.m.pg.CreateConversationWithParticipants("ctxauto", "context", nil, []string{"ctxauto", "ctxpentest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteConversation(c.ID) })
+	if _, err := s.m.pg.AppendConvActivity(c.ID, db.Activity{
+		Worker: "ctxauto", Kind: "result", Summary: "Finding #101 review",
+		Detail: "Finding #101 targets https://target.example and exposes a test endpoint.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 30; i++ {
+		if _, err := s.m.pg.AppendConvActivity(c.ID, db.Activity{Worker: "ctxauto", Kind: "tool_use", Tool: "Read", Summary: "tool step"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body, _ := json.Marshal(map[string]string{"message": "@[agent#ctxpentest] test it please"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/conversations/"+strconv.FormatInt(c.ID, 10)+"/messages", strings.NewReader(string(body)))
+	req.SetPathValue("id", strconv.FormatInt(c.ID, 10))
+	s.pgSendConversationMessage(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("direct mention rejected: %d %s", rec.Code, rec.Body)
+	}
+	waitRetestIdle(t, s)
+	if len(seen) == 0 {
+		t.Fatal("direct mention did not reach the provider")
+	}
+	for _, want := range []string{"Earlier conversation context", "target.example", "test it please"} {
+		if !strings.Contains(seen[0], want) {
+			t.Fatalf("direct mention prompt missing %q: %s", want, seen[0])
+		}
+	}
+	body, _ = json.Marshal(map[string]string{"message": "@[agent#ctxpentest] again"})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/conversations/"+strconv.FormatInt(c.ID, 10)+"/messages", strings.NewReader(string(body)))
+	req.SetPathValue("id", strconv.FormatInt(c.ID, 10))
+	s.pgSendConversationMessage(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("repeat mention rejected: %d %s", rec.Code, rec.Body)
+	}
+	waitRetestIdle(t, s)
+	if len(seen) < 2 || strings.Contains(seen[1], "target.example") {
+		t.Fatalf("repeat mention re-injected old context: %v", seen)
+	}
+}
+
 func TestSingleMentionRunsOnlySelectedAgent(t *testing.T) {
 	s, _ := newRetestServer(t)
 	mustTestAgent(t, s, "pentester", "Penetration Tester")

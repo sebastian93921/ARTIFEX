@@ -365,6 +365,39 @@ ORDER BY id DESC LIMIT $3`, convID, before, limit+1)
 	return out, hasMore, nil
 }
 
+// ConvNarrativePage returns recent human/agent narrative steps newest first.
+// Tool traffic is excluded so it cannot evict the turns a direct mention needs.
+func (d *DB) ConvNarrativePage(convID, afterID int64, limit int) ([]Activity, error) {
+	if limit <= 0 {
+		limit = 24
+	}
+	rows, err := d.Query(`SELECT id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(summary,''), COALESCE(detail,''), created_at
+FROM conversation_activities
+WHERE conversation_id=$1 AND kind IN ('user','text','result') AND NOT is_error AND id > $2
+ORDER BY id DESC LIMIT $3`, convID, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(&a.ID, &a.Worker, &a.Kind, &a.Summary, &a.Detail, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// LastConvResultID returns the newest successful result posted by one participant.
+func (d *DB) LastConvResultID(convID int64, worker string) (int64, error) {
+	var id int64
+	err := d.QueryRow(`SELECT COALESCE(MAX(id),0) FROM conversation_activities
+WHERE conversation_id=$1 AND worker=$2 AND kind='result' AND NOT is_error`, convID, worker).Scan(&id)
+	return id, err
+}
+
 // ConvActivityDetail lazily returns the full detail blob for one step.
 func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 	var s sql.NullString
