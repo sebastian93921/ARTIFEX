@@ -322,6 +322,8 @@ flowchart TB
     GUARD["guard / intercept  工具審批門"]
     ENR["enrich  DNS / HTTP 異步補全"]
     EXT["MCP · skills · memory · report"]
+    SANDBOX["每意圖嵌套 Podman 沙箱"]
+    EGRESS["範圍受限出口代理 + DNS"]
   end
 
   UI -->|HTTP| API
@@ -337,6 +339,9 @@ flowchart TB
   WK -->|"Bash / HTTP 全程留痕"| PROXY
   WK --> GUARD
   WK --> ENR
+  WK -->|"Bash / PTY / 自訂工具"| SANDBOX
+  SANDBOX -->|"僅限允許的主機/CIDR"| EGRESS
+  EGRESS -.->|"可選錄製鏈"| PROXY
   PL -.-> EXT
   WK -.-> EXT
   MA -.-> EXT
@@ -349,7 +354,9 @@ flowchart TB
 | **engine** | 每任務一個 `plannerLoop` + N 個 worker goroutine；意圖領取、超時/暫停/drain |
 | **agent** | goals / planner / worker / mainagent；`ToolSet` 把兩張圖暴露為 LLM 工具 |
 | **db** | 兩張圖的 Postgres 持久化（pgx）；schema 經 `go:embed` 內嵌，每次啓動冪等建表 |
-| **支撐** | 記錄型 MITM 代理、審批門、異步補全、MCP/skills/記憶/報告 |
+| **支撐** | 記錄型 MITM 代理、審批門、異步補全、MCP/skills/記憶/報告，以及每意圖嵌套 Podman 沙箱與範圍受限出口/DNS |
+
+沙箱執行屬於支撐層：**Bash、互動式 PTY 與自訂命令/腳本工具**在應用容器內按意圖啟動的 Podman 容器中執行，不經過宿主 Docker socket。沙箱不繼承宿主機密，根檔案系統唯讀、能力全部丟棄、資源受限；其內部網路唯一可達對端是範圍受限的出口代理/DNS，瀏覽器工具則透過沙箱化的 Patchright/Chromium 側車走同一出口。完整威脅模型、設定與限制見 [docs/sandbox-execution.md](docs/sandbox-execution.md)。
 
 ### 雙圖架構：探索圖 + 資產圖
 

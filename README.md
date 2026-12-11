@@ -548,6 +548,8 @@ flowchart TB
     GUARD["guard / intercept  tool approval gate"]
     ENR["enrich  DNS / HTTP async completion"]
     EXT["MCP · skills · memory · report"]
+    SANDBOX["per-intent nested Podman sandbox"]
+    EGRESS["scoped egress proxy + DNS"]
   end
 
   UI -->|HTTP| API
@@ -563,6 +565,9 @@ flowchart TB
   WK -->|"Bash / HTTP fully traced"| PROXY
   WK --> GUARD
   WK --> ENR
+  WK -->|"Bash / PTY / custom tools"| SANDBOX
+  SANDBOX -->|"allowlisted host/CIDR"| EGRESS
+  EGRESS -.->|"optional capture chain"| PROXY
   PL -.-> EXT
   WK -.-> EXT
   MA -.-> EXT
@@ -575,7 +580,9 @@ flowchart TB
 | **engine** | one `plannerLoop` + N worker goroutines per task; intent claiming, timeout/pause/drain |
 | **agent** | goals / planner / worker / mainagent; the `ToolSet` exposes the two graphs as LLM tools |
 | **db** | Postgres backing (pgx) for both graphs; schema is embedded via `go:embed` and created idempotently on every start |
-| **support** | recording MITM proxy, approval gate, async completion, MCP/skills/memory/report |
+| **support** | recording MITM proxy, approval gate, async completion, MCP/skills/memory/report, and per-intent nested Podman sandbox with scoped egress/DNS |
+
+Sandboxed execution lives in the support layer: **Bash, interactive PTY, and custom command/script tools** run in a per-intent Podman container nested inside the app container, never through the host Docker socket. The sandbox has no host secrets, a read-only rootfs, dropped capabilities, resource caps, and an internal network whose only peer is a scoped egress proxy/DNS; browser tools use the same egress path through a sandboxed Patchright/Chromium sidecar. See [docs/sandbox-execution.md](docs/sandbox-execution.md) for the threat model, configuration, and limitations.
 
 ### Two-graph architecture: exploration graph + asset graph
 
