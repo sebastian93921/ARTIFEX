@@ -50,10 +50,11 @@ async function post(body, headers = {}) {
 test("write key: remote Streamable HTTP tool parity and the full task lifecycle", async (t) => {
   const client = await connect(t, keys.write);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 9);
   assert.deepEqual(tools.map((tool) => tool.name).sort(), [
     "artifex_control_task", "artifex_create_task", "artifex_get_coverage", "artifex_get_finding",
     "artifex_get_task", "artifex_health", "artifex_list_findings", "artifex_list_tasks",
+    "artifex_update_finding_status",
   ]);
   assert.equal(tools.find((tool) => tool.name === "artifex_create_task").annotations.readOnlyHint, false);
   assert.equal(tools.find((tool) => tool.name === "artifex_control_task").annotations.idempotentHint, true);
