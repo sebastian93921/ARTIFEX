@@ -23,6 +23,7 @@ No implementation is committed until it has passed two separate reviews:
 
 1. **Self-review** — inspect the complete diff (including untracked files) against the task and acceptance criteria. Check authorization, input validation, error handling, concurrency, secrets, and test coverage. Fix every blocking issue before proceeding.
 2. **Independent review** — give a fresh reviewer the exact diff and relevant source/tests, with read-only authority. Require reproducible findings with `path:line`, a severity, and a concrete fix. Treat a reviewer summary as evidence to verify, not as approval.
+3. **Functional test** — exercise the changed user-facing flow against a real backend and database, not only unit tests. Record the command, input, and observed result in the handoff.
 
 Resolve blocking findings, re-run the affected checks, and repeat the review when the fix changes the reviewed surface. Record the review result and any accepted residual risk in the handoff. Do not commit or push while a blocking review finding is open.
 
