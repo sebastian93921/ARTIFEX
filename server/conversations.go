@@ -458,6 +458,13 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"status": "stopping", "undelivered": undelivered})
 }
 
+// directTurnBoundary clears the phase role left in a participant transcript by
+// an earlier joint turn. A later direct mention is a fresh request, not a resume
+// of the evidence/review pass.
+func directTurnBoundary(lang locale.Lang) string {
+	return locale.Text(lang, "[Direct turn — the user has addressed you after an earlier joint phase. That evidence/review phase has ended and its phase-boundary restriction does not apply to this request. Handle this as a fresh direct message under your normal role, scope and tool policy; use earlier context only to resolve references.]\n\n")
+}
+
 // directMentionContext gives a newly addressed participant the earlier human and
 // agent turns it cannot see in its own empty participant transcript. Tool traffic
 // is excluded and every entry is bounded; the payload is JSON so target-controlled
@@ -606,13 +613,18 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 503, s.chatUnavailableReason(locale.FromRequest(r)))
 		return
 	}
-	if directKey != "" && len(participants) >= minChatParticipants {
-		afterID, err := pg.LastConvResultID(c.ID, directKey)
-		if err != nil {
-			log.Printf("[conv %d] load last result for %s failed: %v", c.ID, directKey, err)
-		} else if earlier := s.directMentionContext(c.ID, afterID, locale.FromContext(r.Context())); earlier != "" {
-			agentMessage = earlier + agentMessage
+	if directKey != "" {
+		boundary := directTurnBoundary(locale.FromContext(r.Context()))
+		earlier := ""
+		if len(participants) >= minChatParticipants {
+			afterID, err := pg.LastConvResultID(c.ID, directKey)
+			if err != nil {
+				log.Printf("[conv %d] load last result for %s failed: %v", c.ID, directKey, err)
+			} else {
+				earlier = s.directMentionContext(c.ID, afterID, locale.FromContext(r.Context()))
+			}
 		}
+		agentMessage = boundary + earlier + agentMessage
 	}
 
 	if participantsChanged {

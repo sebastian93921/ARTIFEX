@@ -274,7 +274,7 @@ func TestDirectMentionIncludesEarlierConversationContext(t *testing.T) {
 	if len(seen) == 0 {
 		t.Fatal("direct mention did not reach the provider")
 	}
-	for _, want := range []string{"Earlier conversation context", "target.example", "test it please"} {
+	for _, want := range []string{"Direct turn", "Earlier conversation context", "target.example", "test it please"} {
 		if !strings.Contains(seen[0], want) {
 			t.Fatalf("direct mention prompt missing %q: %s", want, seen[0])
 		}
