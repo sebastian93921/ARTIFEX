@@ -7,7 +7,7 @@ const FINDING_ID = /^[1-9]\d*$/;
 export type FindingPromptTranslator = (params: Record<string, string | number>) => string;
 
 const EN_PROMPT =
-  "Review finding #{p0}: summarize its severity, evidence and remediation. Do not start a retest or probe the target.";
+  "Review finding #{p0}: summarize its severity, evidence and remediation.";
 
 // Default translator keeps the lib usable outside the i18n runtime (tests, SSR)
 // while the UI passes its real translate function.

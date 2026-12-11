@@ -10,11 +10,10 @@ import {
   stableFindingId,
 } from "./finding-chat.ts";
 
-test("finding Chat only prefills context and forbids automatic target actions", () => {
+test("finding Chat prefills finding context", () => {
   const prompt = findingChatPrompt("618");
   assert.match(prompt, /#618/);
   assert.match(prompt, /severity, evidence and remediation/);
-  assert.match(prompt, /Do not start a retest or probe the target/);
   assert.equal(findingChatPrompt("  "), "");
 });
 
@@ -44,9 +43,7 @@ test("the draft prompt is translated, so a zh client does not get English text",
   const en = findingChatPrompt("618", (params) => interpolate(catalogs.en["interface.m3009"], params));
   const zh = findingChatPrompt("618", (params) => interpolate(catalogs.zh["interface.m3009"], params));
   assert.match(en, /#618/);
-  assert.match(en, /Do not start a retest/);
   assert.match(zh, /#618/);
-  assert.match(zh, /請勿啟動複測/);
   assert.notEqual(en, zh);
   // Both catalogs carry the key, so no locale falls back to a bare placeholder.
   assert.ok(catalogs.en["interface.m3009"]);
