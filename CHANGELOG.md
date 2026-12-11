@@ -5,6 +5,16 @@ This is the translated upstream ARTEX history from baseline `160fe13`, preservin
 ## Latest changes
 
 ### Added
+- Remote MCP finding-status updates: `artifex_update_finding_status` lets an `mcp:write` API key update a standalone finding's status with a required reason and optional `expected_status`; `PATCH /api/exploration/findings/{id}/status` enforces task ownership, audit notifications, canonical IDs, bounded bodies and conflict handling. The agent-side `update_finding_status` tool remains available to bound agents.
+- Chain-analysis related-finding expansion: when the operator selects only the source finding, `chain_analyst` searches stored findings and adds relevant existing ones with `add_chain_findings` before mapping links. Operator-selected chains are never widened, only stored findings and evidence are eligible, and the analysis remains read-only/advisory.
+- Joint-chat context for newly mentioned agents: a direct mention after earlier joint turns receives bounded prior `user`/`text`/`result` narrative as untrusted JSON, plus a fresh-turn boundary that retires the previous evidence/review phase. Evidence/review participants reserve file writes, artifact publishing and the final save for the adjudicator.
+
+### Fixed
+- Finding Chat prefill now asks only for severity, evidence and remediation; the redundant retest/probe sentence was removed.
+
+## [2.3.4] - 2026-12-10
+
+### Added
 - Finding Chat action: finding details now open a one-shot chat draft with canonical finding context, localized prompts and no automatic retest or target action.
 - Active-run steering: an icon-only Steer control and Enter shortcut deliver guidance into the current run, with bounded queues, per-model-turn commit tracking, joint-participant forwarding, sibling-tool suppression, undelivered-message notices, and English/Traditional Chinese labels. `/btw` side questions and Stop remain unchanged.
 - `update_finding_status` agent tool: update a standalone finding's triage state with required evidence, optional `expected_status` concurrency protection, notification snapshots and idempotent no-op handling. Auto is the only default binding; other agents remain opt-in. The remote MCP exposes the same transition as `artifex_update_finding_status` for `mcp:write` keys.
