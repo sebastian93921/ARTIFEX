@@ -152,7 +152,7 @@ test("tools/list is filtered by scope and read-only keys cannot discover writes"
 
   const write = await connect(t, url, { key: WRITE_KEY, scopes: ["mcp:read", "mcp:write"] });
   const writeTools = (await write.listTools()).tools;
-  assert.equal(writeTools.length, 8);
+  assert.equal(writeTools.length, 9);
   const create = writeTools.find((tool) => tool.name === "artifex_create_task");
   assert.equal(create.annotations.readOnlyHint, false);
   assert.equal(create.annotations.destructiveHint, true);
@@ -160,6 +160,10 @@ test("tools/list is filtered by scope and read-only keys cannot discover writes"
   assert.match(create.description, /locally isolated lab/);
   assert.deepEqual(create.inputSchema.required, ["description", "goal"]);
   assert.equal(create.inputSchema.properties.timeout_seconds.default, 600);
+  const update = writeTools.find((tool) => tool.name === "artifex_update_finding_status");
+  assert.ok(update, "the finding-status write tool must be discoverable");
+  assert.equal(update.annotations.readOnlyHint, false);
+  assert.deepEqual(update.inputSchema.required.sort(), ["finding_id", "reason", "status"]);
 });
 
 test("health, task listing and structured results keep the documented shapes", async (t) => {

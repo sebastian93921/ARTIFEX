@@ -271,6 +271,16 @@ func apiKeyRouteScopes(method, path string) []string {
 			return []string{scopeMCPRead}
 		}
 	}
+	if method == "PATCH" {
+		if rest, ok := strings.CutPrefix(path, "/api/exploration/findings/"); ok {
+			parts := strings.Split(rest, "/")
+			if len(parts) == 2 && parts[1] == "status" {
+				if id, err := strconv.ParseInt(parts[0], 10, 64); err == nil && id > 0 && strconv.FormatInt(id, 10) == parts[0] {
+					return []string{scopeMCPWrite}
+				}
+			}
+		}
+	}
 	if !strings.HasPrefix(path, "/api/tasks/") {
 		return nil
 	}

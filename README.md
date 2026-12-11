@@ -414,7 +414,8 @@ evidence and an optional `expected_status` concurrency guard. Allowed states are
 `in_progress`, `confirmed`, `resolved`, `fixed`, `false_positive`, `ignored`, `duplicate` and
 `risk_accepted`. A stale expectation changes nothing and emits no notification; the trimmed reason
 is stored in the status-change notification snapshot, and a same-status replay creates no duplicate
-event. Auto is the only default binding; other agents can be granted the tool explicitly.
+event. Auto is the only default binding; other agents can be granted the tool explicitly. The remote
+MCP exposes the same transition as `artifex_update_finding_status` for keys with `mcp:write`.
 
 ### Active-run steering and streaming
 

@@ -87,6 +87,7 @@ for an existing admin login; `ARTIFEX_ALLOW_WRITES=true` is what exposes create/
 | `artifex_get_finding` | Finding detail, evidence and report | `mcp:read` |
 | `artifex_create_task` | Create/schedule a task | `mcp:write` |
 | `artifex_control_task` | Pause/resume a task | `mcp:write` |
+| `artifex_update_finding_status` | Change a finding's triage status with an audit reason and optional concurrency guard | `mcp:write` |
 
 `tools/list` is filtered by the caller's scopes: a read-only key never discovers the write tools, and a
 read-only key cannot invoke them even if it guesses the name. Names, schemas, annotations and result

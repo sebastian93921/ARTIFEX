@@ -865,6 +865,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/{id}/chain-analyses", s.listFindingChainAnalyses)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/chain-analyses", s.startFindingChainAnalysis)
 	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
+	mux.HandleFunc("PATCH /api/exploration/findings/{id}/status", s.patchFindingStatus)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
 	mux.HandleFunc("GET /api/exploration/intents", s.intents)
 	mux.HandleFunc("GET /api/exploration/graph", s.explorationGraph)
@@ -2544,6 +2545,86 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, findingFromDB(f, s.resolveAssetIDs(f.AssetIDs)))
+}
+
+// patchFindingStatus applies an agent/MCP status transition with the required
+// audit reason and optional optimistic-concurrency guard.
+func (s *Server) patchFindingStatus(w http.ResponseWriter, r *http.Request) {
+	id := int64(atoiDefault(r.PathValue("id"), 0))
+	if id <= 0 {
+		writeErr(w, 400, "bad finding id")
+		return
+	}
+	var body struct {
+		Status         string `json:"status"`
+		Reason         string `json:"reason"`
+		ExpectedStatus string `json:"expected_status"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeErr(w, 400, locale.Text(responseLanguage(w), "bad json: ")+locale.ErrorMessage(responseLanguage(w), err))
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(body.Status))
+	if !db.ValidFindingStatus(status) {
+		writeErr(w, 400, locale.Text(responseLanguage(w), "bad status: ")+body.Status)
+		return
+	}
+	expected := strings.ToLower(strings.TrimSpace(body.ExpectedStatus))
+	if expected != "" && !db.ValidFindingStatus(expected) {
+		writeErr(w, 400, locale.Text(responseLanguage(w), "bad expected_status: ")+body.ExpectedStatus)
+		return
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		writeErr(w, 400, "reason is required: record the evidence behind this status change")
+		return
+	}
+	if len([]rune(reason)) > maxFindingStatusReasonRunes {
+		writeErr(w, 400, fmt.Sprintf("reason is too long; keep it under %d characters", maxFindingStatusReasonRunes))
+		return
+	}
+	f, err := s.m.pg.GetFinding(id)
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	if f == nil {
+		writeErr(w, 404, "finding not found")
+		return
+	}
+	if apiKeyPrincipal(r) != nil {
+		if f.TaskID == nil {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+		if !s.requireAPIKeyTaskOwner(w, r, strconv.FormatInt(*f.TaskID, 10)) {
+			return
+		}
+	}
+	res, err := s.m.pg.UpdateFindingStatus(r.Context(), id, db.FindingStatusChange{
+		Status: status, ExpectedStatus: expected, Reason: reason,
+	})
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	if !res.Found {
+		writeErr(w, 404, "finding not found")
+		return
+	}
+	if res.Conflict {
+		writeErr(w, 409, fmt.Sprintf("finding is %q, not the expected %q; nothing changed", res.From, expected))
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"finding_id": id,
+		"from":       res.From,
+		"status":     res.To,
+		"changed":    res.Changed,
+		"notified":   res.Notified,
+	})
 }
 
 // deleteFinding removes a finding (findings row + originating exploration node).

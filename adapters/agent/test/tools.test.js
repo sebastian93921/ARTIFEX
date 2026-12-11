@@ -17,3 +17,14 @@ test("artifex_create_task advertises only fields the task endpoint accepts", () 
   assert.deepEqual(fields.sort(), ["description", "goal", "name", "timeout_seconds"]);
   assert.ok(fields.every((field) => TASK_FIELDS.has(field)));
 });
+
+test("artifex_update_finding_status is write-only and exposes the audit contract", () => {
+  const readOnly = createTools({ config: { allowWrites: false } });
+  assert.ok(!readOnly.some((tool) => tool.name === "artifex_update_finding_status"));
+  const tools = createTools({ config: { allowWrites: true } });
+  const update = tools.find((tool) => tool.name === "artifex_update_finding_status");
+  assert.ok(update, "the finding-status tool must be present for a write-scoped key");
+  assert.deepEqual(Object.keys(update.schema.shape).sort(), ["expected_status", "finding_id", "reason", "status"]);
+  assert.equal(update.annotations.readOnlyHint, false);
+  assert.equal(update.annotations.destructiveHint, true);
+});

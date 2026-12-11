@@ -33,7 +33,7 @@ test("writes are absent by default and unknown/path-injection arguments are reje
   await assert.rejects(executeTool(tool, { task_id: "../../settings" }));
   await assert.rejects(executeTool(tool, { task_id: "1", command: "ignored" }));
   const writes = createTools(new ARTIFEXClient(configFromEnv({ ARTIFEX_ALLOW_WRITES: "true" })));
-  assert.equal(writes.length, 8);
+  assert.equal(writes.length, 9);
   const create = writes.find((tool) => tool.name === "artifex_create_task");
   assert.equal(create.schema.parse({ description: "lab", goal: "test" }).timeout_seconds, 600);
   await assert.rejects(executeTool(create, { description: " ", goal: "test" }));

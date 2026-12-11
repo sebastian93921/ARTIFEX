@@ -417,6 +417,58 @@ func TestAPIKeyFindingOwnershipIsolation(t *testing.T) {
 	}
 }
 
+// TestAPIKeyUpdateFindingStatus covers the MCP write surface: a write-scoped
+// key changes status with an audit reason, a stale expectation conflicts, and
+// read-only keys cannot reach the route.
+func TestAPIKeyUpdateFindingStatus(t *testing.T) {
+	s := keyTestServer(t)
+	h := s.Handler()
+	jwtToken, _ := signJWT(s.jwtKey)
+	w := keyRequest(t, h, "POST", "/api/api-keys", jwtToken, `{"scopes":["mcp:read","mcp:write"]}`)
+	var k struct{ Key string }
+	if err := json.Unmarshal(w.Body.Bytes(), &k); err != nil || k.Key == "" {
+		t.Fatalf("key: %d %s", w.Code, w.Body.String())
+	}
+	task, err := s.m.CreateTask("mcp status fixture", "no scans", nil, 0, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fid, err := s.m.pg.AddFinding(0, 0, "mcp-status", "MCP status finding", "high", "summary", "evidence", "mcp-status-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := s.m.pg.Exec(`UPDATE findings SET task_id=$1 WHERE id=$2`, taskID, fid); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/exploration/findings/%d/status", fid)
+	w = keyRequest(t, h, "PATCH", path, k.Key, `{"status":"confirmed","reason":"verified during triage","expected_status":"pending"}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"confirmed"`) {
+		t.Fatalf("update: %d %s", w.Code, w.Body.String())
+	}
+	if got := findingStatus(t, s, fid); got != "confirmed" {
+		t.Fatalf("status = %q", got)
+	}
+	w = keyRequest(t, h, "PATCH", path, k.Key, `{"status":"fixed","reason":"stale guard","expected_status":"pending"}`)
+	if w.Code != 409 {
+		t.Fatalf("stale expectation: %d %s", w.Code, w.Body.String())
+	}
+	if got := findingStatus(t, s, fid); got != "confirmed" {
+		t.Fatalf("conflict changed status: %q", got)
+	}
+	if w = keyRequest(t, h, "PATCH", path, k.Key, `{"status":"fixed"}`); w.Code != 400 {
+		t.Fatalf("missing reason: %d %s", w.Code, w.Body.String())
+	}
+	readKey := keyRequest(t, h, "POST", "/api/api-keys", jwtToken, `{"scopes":["mcp:read"]}`)
+	var rk struct{ Key string }
+	if err := json.Unmarshal(readKey.Body.Bytes(), &rk); err != nil || rk.Key == "" {
+		t.Fatalf("read key: %d %s", readKey.Code, readKey.Body.String())
+	}
+	if w = keyRequest(t, h, "PATCH", path, rk.Key, `{"status":"fixed","reason":"read only"}`); w.Code != 403 {
+		t.Fatalf("read-only key: %d %s", w.Code, w.Body.String())
+	}
+}
+
 // TestAPIKeyDeleteLifecycle covers the permanent delete route: the row and its
 // credential disappear at once, already-revoked keys stay deletable, and only
 // the administrator JWT may call it.

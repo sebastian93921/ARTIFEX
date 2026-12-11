@@ -3,6 +3,10 @@ import { z } from "zod";
 const id = z.string().regex(/^[1-9][0-9]*$/).max(19).describe("Positive ARTIFEX ID as a string.");
 const page = z.number().int().min(1).max(100000).default(1);
 const limit = z.number().int().min(1).max(100).default(20);
+const findingStatus = z.enum([
+  "pending", "in_progress", "confirmed", "resolved", "fixed",
+  "false_positive", "ignored", "duplicate", "risk_accepted",
+]);
 const outputSchema = z.object({ data: z.unknown() });
 
 function tool(name, title, description, shape, readOnly, run) {
@@ -47,6 +51,16 @@ export function createTools(client) {
         task_id: id, action: z.enum(["pause", "resume"]),
       }, false, (args, signal) => client.request(`/api/tasks/${args.task_id}/control`, {
         method: "POST", body: { action: args.action }, signal,
+      })),
+      tool("update_finding_status", "Update ARTIFEX finding status", "Change one finding's triage status with a required audit reason. Supply expected_status to guard against a concurrent change; a mismatch changes nothing.", {
+        finding_id: id,
+        status: findingStatus,
+        reason: z.string().trim().min(1).max(2000).describe("Required justification: the evidence behind this status change."),
+        expected_status: findingStatus.optional().describe("Optional current status you expect; a mismatch changes nothing."),
+      }, false, (args, signal) => client.request(`/api/exploration/findings/${args.finding_id}/status`, {
+        method: "PATCH",
+        body: { status: args.status, reason: args.reason, expected_status: args.expected_status },
+        signal,
       })),
     );
   }
